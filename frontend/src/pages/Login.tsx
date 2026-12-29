@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { post, setAccessToken } from '../api/client';
 import { Card, useToast } from '../components/ui';
 
-export function LoginPage({ onLogin }: { onLogin: () => void }) {
+export function LoginPage({ onLogin }: { onLogin: () => Promise<void> | void }) {
   const navigate = useNavigate();
   const toast = useToast();
   const [email, setEmail] = useState('admin@aipostway.com');
@@ -16,7 +16,7 @@ export function LoginPage({ onLogin }: { onLogin: () => void }) {
     try {
       const res = await post<{ access_token: string }>('/api/v1/auth/login', { email, password });
       setAccessToken(res.access_token);
-      onLogin();
+      await onLogin();
       navigate('/dashboard', { replace: true });
       toast('登录成功', 'success');
     } catch (err) {

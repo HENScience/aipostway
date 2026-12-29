@@ -36,8 +36,13 @@ async def refresh(request: Request, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/logout")
-async def logout(principal: Principal = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def logout(
+    response: Response,
+    principal: Principal = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     await AuthService(AuthRepository(db)).logout(principal)
+    response.delete_cookie(REFRESH_COOKIE, path="/api/v1/auth")
     return {"message": "已退出登录"}
 
 
