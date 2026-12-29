@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.repository import AgentsRepository
-from app.agents.schemas import AgentCreate, AgentOut, AgentResourceCreate, TaskCreate
+from app.agents.schemas import AgentCreate, AgentOut, AgentResourceCreate, AgentUpdate, TaskCreate
 from app.agents.service import AgentsService
 from app.core.database import SessionLocal, get_db
 from app.core.errors import ForbiddenError, NotFoundError
@@ -52,6 +52,11 @@ async def list_agents(
 @router.post("", response_model=AgentOut, status_code=201)
 async def create_agent(body: AgentCreate, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
     return await _svc(db).create_agent(body, p)
+
+
+@router.patch("/{agent_id}", response_model=AgentOut)
+async def update_agent(agent_id: str, body: AgentUpdate, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).update_agent(agent_id, body, p)
 
 
 @router.post("/{agent_id}/resources", status_code=201)

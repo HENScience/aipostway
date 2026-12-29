@@ -65,3 +65,9 @@ async def create_model(body: ModelCreate, p: Principal = Depends(require_permiss
 @router.patch("/models/{model_id}", response_model=ModelOut)
 async def update_model(model_id: str, body: ModelUpdate, p: Principal = Depends(require_permission("model:configure")), db: AsyncSession = Depends(get_db)):
     return await _svc(db).update_model(model_id, body, p)
+
+
+@router.delete("/models/{model_id}")
+async def delete_model(model_id: str, p: Principal = Depends(require_permission("model:configure")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_model(model_id, p)
+    return {"message": "模型已删除"}

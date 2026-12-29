@@ -12,7 +12,6 @@ import { AgentsPage } from './pages/Agents';
 import { CapabilitiesPage } from './pages/Capabilities';
 import { DashboardPage } from './pages/Dashboard';
 import { DeveloperPage } from './pages/Developer';
-import { GatewayPage } from './pages/GatewayPage';
 import { KnowledgePage } from './pages/Knowledge';
 import { LoginPage } from './pages/Login';
 import { ModelsPage } from './pages/Models';
@@ -54,7 +53,7 @@ function AppRoutes() {
       >
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/models" element={<ModelsPage />} />
-        <Route path="/gateway" element={<GatewayPage />} />
+        <Route path="/gateway" element={<Navigate to="/models" replace />} />
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/agents/:agentId" element={<AgentChatPage />} />
         <Route path="/agents/:agentId/settings" element={<AgentSettingsPage />} />

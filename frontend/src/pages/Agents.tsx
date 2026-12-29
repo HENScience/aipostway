@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Cpu, Plus, Save, Settings2, Sparkles, Wrench } from 'lucide-react';
 import { get, post } from '../api/client';
-import type { Agent, AgentTask } from '../api/types';
+import type { Agent, AgentTask, Provider } from '../api/types';
 import { Badge, Modal, StateView, formatNumber, useToast } from '../components/ui';
 
 export function AgentsPage() {
@@ -17,10 +17,12 @@ export function AgentsPage() {
     type: 'custom' as 'general' | 'custom',
     name: '',
     description: '',
-    model_name: 'mock-analyst',
+    model_name: '',
     system_prompt: '',
   });
 
+  const providers = useQuery({ queryKey: ['providers'], queryFn: () => get<Provider[]>('/api/v1/providers') });
+  const models = (providers.data || []).flatMap((p) => p.models.filter((m) => m.enabled).map((m) => ({ ...m, provider_name: p.name })));
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => get<Agent[]>('/api/v1/agents') });
   const tasks = useQuery({ queryKey: ['audit-tasks-all'], queryFn: () => get<AgentTask[]>('/api/v1/audit/tasks?limit=200') });
   const list = (agents.data || []).filter((a) => filter === 'all' || a.type === filter);
@@ -29,6 +31,10 @@ export function AgentsPage() {
   async function createAgent() {
     if (!form.name.trim()) {
       toast('请填写 Agent 名称', 'error');
+      return;
+    }
+    if (!form.model_name) {
+      toast('请选择绑定模型，请先在「模型配置」中添加模型', 'error');
       return;
     }
     setSaving(true);
@@ -41,7 +47,7 @@ export function AgentsPage() {
       });
       await qc.invalidateQueries({ queryKey: ['agents'] });
       setCreateOpen(false);
-      setForm({ type: 'custom', name: '', description: '', model_name: 'mock-analyst', system_prompt: '' });
+      setForm({ type: 'custom', name: '', description: '', model_name: '', system_prompt: '' });
       toast('Agent 已创建', 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -107,7 +113,12 @@ export function AgentsPage() {
             </select>
           </div>
           <div className="form-field"><label>名称</label><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如：销售经营分析助手" /></div>
-          <div className="form-field"><label>绑定模型</label><input className="input" value={form.model_name} onChange={(e) => setForm({ ...form, model_name: e.target.value })} /></div>
+          <div className="form-field"><label>绑定模型</label>
+            <select className="select" value={form.model_name} onChange={(e) => setForm({ ...form, model_name: e.target.value })}>
+              <option value="">请选择模型（先在模型配置中添加）</option>
+              {models.map((m) => <option key={m.id} value={m.model_name}>{m.model_name} · {m.provider_name}</option>)}
+            </select>
+          </div>
           <div className="form-field"><label>描述</label><textarea className="textarea" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
           <div className="form-field"><label>System Prompt</label><textarea className="textarea" style={{ minHeight: 110 }} value={form.system_prompt} onChange={(e) => setForm({ ...form, system_prompt: e.target.value })} /></div>
         </Modal>

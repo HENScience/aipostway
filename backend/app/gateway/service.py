@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -63,32 +62,6 @@ class GatewayService:
         self, provider, api_key: str, body: dict
     ) -> tuple[dict, str]:
         """返回 (响应 JSON, 错误码)，错误码为空表示成功。"""
-        if provider.protocol == "mock":
-            user_text = " ".join(
-                str(m.get("content", "")) for m in body["messages"] if m.get("role") == "user"
-            )
-            reply = (
-                f"【AIPostway 演示模型】已收到问题：「{user_text[:120]}」。\n"
-                "建议从以下维度展开分析：1) 明确目标与指标口径；2) 校验数据源与异常波动；"
-                "3) 给出可执行改进建议与优先级。当前使用本地演示模型，配置真实厂商密钥后即可切换至生产模型。"
-            )
-            prompt_tokens = estimate_tokens(body["messages"])
-            completion_tokens = max(1, len(reply) // 3)
-            return (
-                {
-                    "id": "chatcmpl-" + uuid.uuid4().hex[:12],
-                    "object": "chat.completion",
-                    "model": body["model"],
-                    "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
-                    "usage": {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "total_tokens": prompt_tokens + completion_tokens,
-                    },
-                },
-                "",
-            )
-
         url = provider.base_url.rstrip("/") + (
             "/v1/messages" if provider.protocol == "anthropic" else "/chat/completions"
         )
@@ -162,7 +135,7 @@ class GatewayService:
             except ServiceUnavailableError as exc:
                 await self._write_log(rid, principal, body, model, 0, 0, 0, 0, int((time.perf_counter() - started) * 1000), "failed", "NO_AVAILABLE_KEY", False)
                 raise exc
-            api_key = "" if provider.protocol == "mock" else decrypt_secret(key.encrypted_key)
+            api_key = decrypt_secret(key.encrypted_key)
             resp, err = await self._call_upstream(provider, api_key, payload)
             if not err:
                 await self.repo.mark_key_result(key.id, True)
@@ -204,7 +177,7 @@ class GatewayService:
         model, provider = await self._prepare(body.model, principal)
         started = time.perf_counter()
         key = await self.models_service.pick_key(provider.id)
-        api_key = "" if provider.protocol == "mock" else decrypt_secret(key.encrypted_key)
+        api_key = decrypt_secret(key.encrypted_key)
         payload = {
             "model": model.model_name,
             "messages": body.messages,
@@ -213,22 +186,6 @@ class GatewayService:
             "max_tokens": body.max_tokens,
         }
         payload = {k: v for k, v in payload.items() if v is not None}
-
-        if provider.protocol == "mock":
-            full_text = (
-                "【流式演示】已接收您的请求。AIPostway 会按照规划、工具调用、反思与报告生成"
-                "四个阶段处理任务，并将全过程记录到审计日志。"
-            )
-            pt = estimate_tokens(body.messages)
-            for idx, chunk in enumerate(full_text):
-                delta = {"choices": [{"delta": {"content": chunk}, "index": 0}]}
-                yield f"data: {json.dumps(delta, ensure_ascii=False)}\n\n"
-            ct = max(1, len(full_text) // 3)
-            cost = round(pt / 1000 * model.input_price_per_1k + ct / 1000 * model.output_price_per_1k, 6)
-            await self.repo.mark_key_result(key.id, True)
-            await self._write_log(rid, principal, body, model, pt, ct, pt + ct, cost, int((time.perf_counter() - started) * 1000), "success", None, True)
-            yield "data: [DONE]\n\n"
-            return
 
         url = provider.base_url.rstrip("/") + "/chat/completions"
         collected = ""
@@ -333,94 +290,6 @@ class GatewayService:
             })
         return calls
 
-    def _mock_tool_decision(self, body, tools: list[dict]) -> dict:
-        """演示模型：工具选择规则确定，但工具执行与结果完全真实。
-
-        配置任意真实厂商 API Key 后，本分支不再触发，改由真实模型自主 Function Calling。
-        """
-        names = {t["function"]["name"] for t in tools}
-        messages = body.messages
-        user_text = " ".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
-        tool_msgs = [m for m in messages if m.get("role") == "tool"]
-        last_tool = tool_msgs[-1] if tool_msgs else None
-        pt = estimate_tokens(messages)
-
-        def make_call(name: str, args: dict) -> dict:
-            call = {
-                "id": "call_" + uuid.uuid4().hex[:10],
-                "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
-            }
-            return {
-                "content": "",
-                "tool_calls": [call],
-                "usage": {"prompt_tokens": pt, "completion_tokens": 24, "total_tokens": pt + 24},
-            }
-
-        # 第 2+ 轮：基于上一轮真实工具结果继续编排
-        if last_tool:
-            last_name = str(last_tool.get("name", ""))
-            last_content = str(last_tool.get("content", ""))
-            if last_name == "list_files":
-                try:
-                    entries = json.loads(last_content).get("entries", [])
-                    data_files = [
-                        e["path"] for e in entries
-                        if e.get("type") == "file"
-                        and not str(e["path"]).startswith("reports/")
-                        and str(e["path"]).lower().endswith((".csv", ".json", ".txt", ".md", ".log"))
-                    ]
-                    first_file = next((p for p in data_files if any(k in user_text for k in p.lower())), None)
-                    first_file = first_file or (data_files[0] if data_files else None)
-                    if first_file and "read_file" in names:
-                        return make_call("read_file", {"path": first_file})
-                    first_dir = next(
-                        (e["path"] for e in entries if e.get("type") == "dir" and e["path"] != "reports"),
-                        None,
-                    )
-                    if first_dir and "list_files" in names:
-                        return make_call("list_files", {"path": first_dir})
-                except (json.JSONDecodeError, AttributeError):
-                    pass
-            if last_name == "read_file" and "analyze_text" in names:
-                match = re.search(r"文件：([^\n]+)\n([\s\S]*)", last_content)
-                if match:
-                    return make_call("analyze_text", {
-                        "text": match.group(2)[:12000],
-                        "format": "auto",
-                        "title": match.group(1),
-                    })
-            chain = " → ".join(str(m.get("name", "")) for m in tool_msgs)
-            key_result = str(last_tool.get("content", ""))[:1800]
-            summary = (
-                "【本地演示模型 · 工具真实执行】\n\n"
-                f"工具调用链：{chain}\n\n"
-                "### 关键发现（来自真实工具输出）\n\n"
-                f"{key_result}\n\n"
-                "> 当前为本地演示模型，仅按确定性规则编排工具；在「模型配置」接入真实厂商 API Key 后，"
-                "将由模型自主决定工具调用与推理总结。"
-            )
-            return {
-                "content": summary,
-                "tool_calls": [],
-                "usage": {"prompt_tokens": pt, "completion_tokens": len(summary) // 3, "total_tokens": pt + len(summary) // 3},
-            }
-
-        # 第 1 轮：根据目标选择真实工具
-        url_match = re.search(r"https?://[^\s，。、\"']+", user_text)
-        if url_match and "http_get" in names:
-            return make_call("http_get", {"url": url_match.group(0)})
-        expr_match = re.search(r"[\d.]+\s*(?:\+|\-|\*|/|×|÷)\s*[\d.]+(?:\s*(?:\+|\-|\*|/|×|÷)\s*[\d.]+)*", user_text)
-        if expr_match and "calculator" in names:
-            return make_call("calculator", {"expression": expr_match.group(0).replace("×", "*").replace("÷", "/")})
-        if any(k in user_text for k in ("知识库", "制度", "规范", "文档检索")) and "search_knowledge" in names:
-            return make_call("search_knowledge", {"query": user_text[:120]})
-        if "list_files" in names:
-            return make_call("list_files", {"path": ""})
-        if "calculator" in names:
-            return make_call("calculator", {"expression": "1+1"})
-        return {"content": "当前 Agent 未启用任何工具。", "tool_calls": [], "usage": {}}
-
     async def chat_with_tools(
         self, body, principal: Principal, tools: list[dict]
     ) -> dict:
@@ -431,22 +300,6 @@ class GatewayService:
         rid = request_id_var.get()
         model, provider = await self._prepare(body.model, principal)
         started = time.perf_counter()
-
-        if provider.protocol == "mock":
-            result = self._mock_tool_decision(body, tools)
-            result["tool_calls"] = self._normalize_tool_calls(result.get("tool_calls"), "openai")
-            usage = result.get("usage", {})
-            pt = int(usage.get("prompt_tokens", estimate_tokens(body.messages)))
-            ct = int(usage.get("completion_tokens", 0))
-            cost = round(pt / 1000 * model.input_price_per_1k + ct / 1000 * model.output_price_per_1k, 6)
-            latency = int((time.perf_counter() - started) * 1000)
-            await self._write_log(rid, principal, body, model, pt, ct, pt + ct, cost, latency, "success", None, False)
-            return {
-                **result,
-                "aipostway": {"request_id": rid, "model": model.model_name,
-                              "provider": provider.name, "cost_cny": cost, "latency_ms": latency,
-                              "demo_mode": True},
-            }
 
         if provider.protocol == "anthropic":
             system, anthropic_messages = self._to_anthropic_messages(body.messages)

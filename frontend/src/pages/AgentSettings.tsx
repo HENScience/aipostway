@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Database, Download, FileUp, MessageSquare, RefreshCw } from 'lucide-react';
-import { apiText, get, post } from '../api/client';
-import type { Agent, AgentResource, AgentTask } from '../api/types';
+import { apiText, get, patch, post } from '../api/client';
+import type { Agent, AgentResource, AgentTask, Provider } from '../api/types';
 import { Badge, Card, StateView, formatNumber, formatTime, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
@@ -16,9 +16,31 @@ export function AgentSettingsPage() {
   const [reportMd, setReportMd] = useState<string | null>(null);
   const [fileForm, setFileForm] = useState({ name: '', uri: '' });
   const [dbForm, setDbForm] = useState({ name: '', uri: '' });
+  const [modelDraft, setModelDraft] = useState<string | null>(null);
+  const [savingModel, setSavingModel] = useState(false);
 
   const agents = useQuery({ queryKey: ['agents'], queryFn: () => get<Agent[]>('/api/v1/agents') });
+  const providers = useQuery({ queryKey: ['providers'], queryFn: () => get<Provider[]>('/api/v1/providers') });
+  const models = (providers.data || []).flatMap((p) => p.models.filter((m) => m.enabled).map((m) => ({ ...m, provider_name: p.name })));
   const agent = (agents.data || []).find((a) => a.id === agentId);
+  const currentModel = modelDraft ?? agent?.model_name ?? '';
+
+  useEffect(() => { setModelDraft(null); }, [agentId]);
+
+  async function saveModel() {
+    if (!currentModel || !agent) return;
+    setSavingModel(true);
+    try {
+      await patch(`/api/v1/agents/${agentId}`, { model_name: currentModel });
+      await qc.invalidateQueries({ queryKey: ['agents'] });
+      setModelDraft(null);
+      toast('绑定模型已更新', 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setSavingModel(false);
+    }
+  }
   const resources = useQuery({
     queryKey: ['agent-resources', agentId],
     queryFn: () => get<AgentResource[]>(`/api/v1/agents/${agentId}/resources`),
@@ -89,7 +111,16 @@ export function AgentSettingsPage() {
             <>
               <div className="form-row">
                 <div className="form-field"><label>Agent 名称</label><input className="input" value={agent.name} readOnly /></div>
-                <div className="form-field"><label>绑定模型</label><input className="input" value={agent.model_name} readOnly /></div>
+                <div className="form-field">
+                  <label>绑定模型</label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <select className="select" value={currentModel} onChange={(e) => setModelDraft(e.target.value)}>
+                      <option value="">请选择模型</option>
+                      {models.map((m) => <option key={m.id} value={m.model_name}>{m.model_name} · {m.provider_name}</option>)}
+                    </select>
+                    <button className="btn sm primary" disabled={savingModel || !currentModel || currentModel === agent.model_name} onClick={() => void saveModel()}>保存</button>
+                  </div>
+                </div>
               </div>
               <div className="form-field"><label>Agent 描述</label><textarea className="textarea" value={agent.description} readOnly /></div>
               <div className="form-field"><label>System Prompt</label><textarea className="textarea" style={{ minHeight: 100 }} value={agent.system_prompt} readOnly /></div>

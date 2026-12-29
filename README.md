@@ -14,9 +14,8 @@
 | 模块 | 说明 |
 | --- | --- |
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
-| **模型配置** | 多厂商接入（OpenAI 兼容 / Anthropic / mock）、多 API Key 池（权重、探活、故障转移）、自动拉取模型列表、连通性测试 |
-| **统一网关** | 所有模型调用的唯一出口，支持流式 SSE、三层限流、Token 计量、调用日志与 Key 冷却 |
-| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；Agent 设置页内提供该 Agent 的历史任务审计与结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
+| **模型配置** | 单一模块整合厂商/Key 与网关调用：多厂商接入（OpenAI 兼容 / Anthropic）、多 API Key 池（权重、探活、故障转移）、模型目录同步与增删改、在线调试、流式 SSE、调用日志、三层限流与 Token 计量 |
+| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；Agent 设置页内提供该 Agent 的历史任务审计与结果文档，并支持修改绑定模型。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |
@@ -44,7 +43,7 @@ AIPostway/
 │   ├── uv.lock
 │   └── Dockerfile
 ├── frontend/                # React + TS 前端
-│   ├── src/pages/           # 8 个一级页面 + Agents 对话/设置审计二级页 + 登录页
+│   ├── src/pages/           # 7 个一级页面 + Agents 对话/设置审计二级页 + 登录页
 │   ├── src/components/      # 布局、通用 UI、图表、可折叠阶段轨迹
 │   ├── src/api/             # 类型化 API 客户端、SSE 流客户端
 │   ├── nginx.conf
@@ -315,7 +314,7 @@ Agent 任务支持 SSE 流式订阅 `GET /api/v1/agents/tasks/{task_id}/stream`�
 curl -X POST http://localhost:8000/api/v1/gateway/chat/completions \
   -H "X-API-Key: <your-api-key>" \
   -H "Content-Type: application/json" \
-  -d '{"model":"mock-chat","messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"<your_model>","messages":[{"role":"user","content":"你好"}]}'
 ```
 
 ### CLI
@@ -327,7 +326,7 @@ export AIPOSTWAY_BASE_URL=http://127.0.0.1:8000   # Docker 模式可省略
 
 python cli/aipostway.py login --email admin@aipostway.com --password Admin@123456
 python cli/aipostway.py models
-python cli/aipostway.py chat -m mock-chat -p "分析上季度销售趋势"
+python cli/aipostway.py chat -m <your_model> -p "分析上季度销售趋势"
 python cli/aipostway.py agent --id <agent_id> --input "生成季度经营分析报告"
 python cli/aipostway.py task --id <task_id>
 python cli/aipostway.py audit
@@ -343,7 +342,7 @@ python cli/aipostway.py audit
 
 ## 已知边界
 
-- 默认演示厂商（`local://mock`）仅演示工具决策流程，工具执行与返回结果是**真实**的（例如真实计算、真实读取 `storage/samples/quarterly_sales.csv` 并做统计）；要让模型本身进行真实推理与自主工具编排，请在「模型配置」中接入 OpenAI 兼容或 Anthropic 厂商并填入真实 API Key，再把 Agent 的模型切换为该厂商模型。
+- 平台已移除本地演示模型及所有 `mock-` 前缀模型：使用前必须在「模型配置」中接入 OpenAI 兼容或 Anthropic 厂商、填入真实 API Key 并同步/新增模型，再在创建 Agent 时绑定该模型；未绑定模型的 Agent 无法执行任务。
 - 企业知识库当前为**页面骨架**：支持知识库与文档元数据管理，解析、关键词/实体/事件抽取、Embedding 与向量入库尚未实现，`search_knowledge` 工具仅检索已有分块，不提供虚假检索结果。
 - `ENV=local` 仅用于开发冒烟，生产环境请使用 Docker Compose 或真实 PostgreSQL/Redis，并替换全部默认密钥与管理员密码。
 - Windows 本地直接运行需 Python 3.12+ 与 Node.js 18+；生产与团队部署推荐 Docker Desktop（WSL2）或 Linux 服务器。

@@ -6,13 +6,14 @@ import uuid
 from urllib.parse import urlparse
 
 import httpx
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ServiceUnavailableError, UpstreamError
 from app.core.logging import get_logger
 from app.core.redis import CACHE_TTL_KEY_STATE, CACHE_TTL_MODEL_CATALOG, cache
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
-from app.models import ModelCatalog, Provider, ProviderKey
+from app.models import Agent, ModelCatalog, Provider, ProviderKey
 from app.models_config.repository import ModelsRepository
 from app.models_config.schemas import ModelCreate, ModelUpdate, ProviderCreate, ProviderKeyCreate
 from app.shared.deps import Principal
@@ -149,8 +150,6 @@ class ModelsService:
         return chosen
 
     async def _fetch_remote_models(self, provider: Provider, api_key: str) -> list[str]:
-        if provider.protocol == "mock":
-            return ["mock-chat", "mock-analyst", "mock-report"]
         headers = (
             {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
             if provider.protocol == "anthropic"
@@ -225,14 +224,43 @@ class ModelsService:
     async def update_model(self, model_id: str, body: ModelUpdate, principal: Principal) -> ModelCatalog:
         self._check(principal, "model:configure")
         model = await self.repo.get_model(model_id)
-        if not model:
+        if not model or model.is_deleted:
             raise NotFoundError("模型不存在")
-        for field, value in body.model_dump(exclude_unset=True).items():
+        data = body.model_dump(exclude_unset=True)
+        if data.get("is_default") is True:
+            others = (await self.repo.db.execute(
+                select(ModelCatalog).where(
+                    ModelCatalog.provider_id == model.provider_id,
+                    ModelCatalog.id != model.id,
+                    ModelCatalog.is_deleted.is_(False),
+                )
+            )).scalars().all()
+            for other in others:
+                other.is_default = False
+        if data.get("enabled") is False:
+            data["is_default"] = False
+        for field, value in data.items():
             setattr(model, field, value)
         await self.repo.db.commit()
         await self.repo.db.refresh(model)
         await cache.delete("aipostway:cache:model_catalog")
         return model
+
+    async def delete_model(self, model_id: str, principal: Principal) -> None:
+        self._check(principal, "model:configure")
+        model = await self.repo.get_model(model_id)
+        if not model or model.is_deleted:
+            raise NotFoundError("模型不存在")
+        model.is_deleted = True
+        model.enabled = False
+        model.is_default = False
+        agents = (await self.repo.db.execute(
+            select(Agent).where(Agent.model_name == model.model_name)
+        )).scalars().all()
+        for agent in agents:
+            agent.model_name = ""
+        await self.repo.db.commit()
+        await cache.delete("aipostway:cache:model_catalog")
 
     async def get_model_catalog_cached(self) -> list[ModelCatalog]:
         raw = await cache.get("aipostway:cache:model_catalog")

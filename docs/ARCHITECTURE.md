@@ -172,7 +172,7 @@ stateDiagram-v2
 ```
 
 - **不预设固定阶段**：步骤数量与顺序完全由模型自主决定（可 0 次工具直接回答，也可多轮连续调用多个工具）；每轮推理记为 `Think`，每次真实工具调用记为 `Tool`（含工具名、入参、真实输出），最终答复记为 `Report`。
-- **Function Calling**：OpenAI 兼容协议使用 `tools/tool_choice=auto`，Anthropic 使用 `tools/tool_use` 并归一化；`local://mock` 演示协议仅做确定性工具选择，工具执行与结果仍然真实，用于无 API Key 时验证工具链。
+- **Function Calling**：仅支持真实模型厂商；OpenAI 兼容协议使用 `tools/tool_choice=auto`，Anthropic 使用 `tools/tool_use` 并归一化。已移除本地演示模型与所有 `mock-` 前缀模型（迁移 `0003_remove_mock`），Agent 必须绑定真实模型方可执行任务。
 - **真实工具集**：`calculator`（AST 安全求值）、`analyze_text`（CSV/JSON/文本统计与 3σ 异常检测）、`http_get`（SSRF 防护）、`list_files` / `read_file`（工作区路径越界防护）、`save_report`、`search_knowledge`、`get_skill_spec` 及已注册 MCP Server 的 `tools/call`。
 - **通用 Agent**：自主分析用户输入 → 按需调用真实工具获取证据 → 基于真实结果输出结构化 Markdown 报告。
 - **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
@@ -308,7 +308,7 @@ Windows 环境：**使用 WSL2 运行 Docker Compose**，在 WSL 发行版中 cl
 | --- | --- | --- |
 | M0 基线 | 架构文档、功能说明、Ardot 产品图 | 三份基线评审通过 |
 | M1 平台骨架 | Docker Compose、认证/RBAC/组织、基础设施、前端布局与仪表盘 | 一键启动、健康检查通过、登录可用 |
-| M2 模型网关 | 厂商/多 Key/模型同步/代理/计量/统计 | 配置厂商后可在网关页完成一次真实模型调用并产生统计 |
+| M2 模型网关 | 厂商/多 Key/模型同步/代理/计量/统计 | 配置厂商后可在「模型配置 → 模型调用调试」页签完成一次真实模型调用并产生统计 |
 | M3 Agent 与审计 | 通用/自定义 Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、阶段 SSE 流式输出、步骤可回放、报告可下载 |
 | M4 开放能力 | REST API、CLI、OpenAPI 文档、API Key 授权 | 外部脚本可通过 API Key 调用模型与 Agent |
 | M5 知识库深化 | 解析、关键词/实体/事件抽取、Embedding、pgvector 检索、Agent 挂载 | 检索召回可用，Agent 可引用知识库 |

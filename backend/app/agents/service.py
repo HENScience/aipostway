@@ -6,6 +6,8 @@ import time
 import uuid
 from pathlib import Path
 
+from sqlalchemy import select
+
 from app.agents.graph import _system_instruction, build_agent_graph
 from app.agents.repository import AgentsRepository
 from app.agents.tools import build_tool_registry
@@ -16,7 +18,7 @@ from app.core.logging import get_logger
 from app.core.redis import STREAM_TASKS, cache
 from app.gateway.repository import GatewayRepository
 from app.gateway.service import GatewayService
-from app.models import Agent, AgentResource, AgentStep, AgentTask
+from app.models import Agent, AgentResource, AgentStep, AgentTask, ModelCatalog
 from app.models_config.repository import ModelsRepository
 from app.shared.deps import Principal
 
@@ -35,6 +37,17 @@ class AgentsService:
         self._check(principal, "agent:create")
         if body.type == "general" and not principal.is_super_admin:
             self._check(principal, "admin:manage")
+        model = (
+            await self.repo.db.execute(
+                select(ModelCatalog).where(
+                    ModelCatalog.model_name == body.model_name,
+                    ModelCatalog.enabled.is_(True),
+                    ModelCatalog.is_deleted.is_(False),
+                )
+            )
+        ).scalars().first()
+        if not model:
+            raise NotFoundError(f"模型 {body.model_name} 不存在或未启用，请先在模型配置中添加")
         agent = Agent(
             org_id=principal.org_id,
             type=body.type,
@@ -45,6 +58,32 @@ class AgentsService:
             tool_refs=body.tool_refs,
             config_json=body.config_json,
         )
+        await self.repo.save(agent)
+        return agent
+
+    async def update_agent(self, agent_id: str, body, principal: Principal) -> Agent:
+        self._check(principal, "agent:create")
+        agent = await self.repo.get_agent(agent_id)
+        if not agent:
+            raise NotFoundError("Agent 不存在")
+        if not principal.is_super_admin and agent.org_id != principal.org_id:
+            raise ForbiddenError("无权修改其他组织的 Agent")
+        data = body.model_dump(exclude_unset=True)
+        if data.get("model_name"):
+            model = (
+                await self.repo.db.execute(
+                    select(ModelCatalog).where(
+                        ModelCatalog.model_name == data["model_name"],
+                        ModelCatalog.enabled.is_(True),
+                        ModelCatalog.is_deleted.is_(False),
+                    )
+                )
+            ).scalars().first()
+            if not model:
+                raise NotFoundError(f"模型 {data['model_name']} 不存在或未启用，请先在模型配置中添加")
+        for field, value in data.items():
+            if value is not None:
+                setattr(agent, field, value)
         await self.repo.save(agent)
         return agent
 

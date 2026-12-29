@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, HttpUrl
 class ProviderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     base_url: str = Field(min_length=8, max_length=512)
-    protocol: str = Field(default="openai_compatible", pattern="^(openai_compatible|anthropic|mock)$")
+    protocol: str = Field(default="openai_compatible", pattern="^(openai_compatible|anthropic)$")
     config_json: dict = Field(default_factory=dict)
 
 

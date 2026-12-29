@@ -23,63 +23,10 @@ from app.core.middleware import register_middlewares
 from app.core.redis import cache
 from app.gateway.router import router as gateway_router
 from app.knowledge.router import router as knowledge_router
-from app.models import Agent, ModelCatalog, Provider, ProviderKey
 from app.models_config.router import router as models_router
 from app.stats.router import router as stats_router
 
 logger = get_logger("aipostway.main")
-
-
-async def _seed_demo(session: AsyncSession) -> None:
-    """开发环境注入演示厂商与内置 Agent，便于一键启动后直接体验。"""
-    if (await session.execute(select(Provider).limit(1))).scalar_one_or_none():
-        return
-    provider = Provider(
-        org_id="default-org",
-        name="本地演示模型",
-        base_url="local://mock",
-        protocol="mock",
-        status="active",
-        config_json={"context_length": 8192},
-    )
-    session.add(provider)
-    await session.flush()
-    session.add(ProviderKey(provider_id=provider.id, encrypted_key="demo", masked_key="demo****key", weight=1))
-    for name in ("mock-chat", "mock-analyst", "mock-report"):
-        session.add(
-            ModelCatalog(
-                provider_id=provider.id,
-                model_name=name,
-                display_name=name,
-                input_price_per_1k=0.001,
-                output_price_per_1k=0.002,
-                is_default=name == "mock-chat",
-            )
-        )
-    session.add(
-        Agent(
-            org_id="default-org",
-            type="general",
-            name="通用分析 Agent",
-            description="自主规划、多轮工具与思考，一句话生成分析报告",
-            model_name="mock-chat",
-            system_prompt="你是企业通用分析助手，输出结构化、可执行的分析结论。",
-            tool_refs=["mcp:enterprise.data_query", "skill:report"],
-        )
-    )
-    session.add(
-        Agent(
-            org_id="default-org",
-            type="custom",
-            name="销售数据分析助手",
-            description="基于数据文件与只读库表分析销售与毛利",
-            model_name="mock-analyst",
-            system_prompt="你是企业销售分析专家，仅基于已授权数据给出结论。",
-            tool_refs=["skill:data_analysis"],
-        )
-    )
-    await session.commit()
-    logger.info("demo_seed_created", extra={"event": "seed"})
 
 
 SAMPLE_SALES_CSV = """业务线,季度,收入_万元,成本_万元,毛利率_%,客户数,工单量
@@ -112,8 +59,8 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as session:
         await AuthService(AuthRepository(session)).bootstrap_admin()
         if s.env != "production":
-            await _seed_demo(session)
             await _seed_sample_data()
+    await cache.delete("aipostway:cache:model_catalog")
     logger.info("api_started", extra={"event": "startup", "env": s.env, "db_dialect": s.db_dialect})
     yield
     logger.info("api_shutting_down", extra={"event": "shutdown"})

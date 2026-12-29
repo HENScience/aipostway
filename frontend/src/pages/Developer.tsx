@@ -20,7 +20,7 @@ const CLI_LINES = [
   'export AIPOSTWAY_BASE_URL=http://localhost:8080',
   'python cli/aipostway.py login --email admin@aipostway.com --password ******',
   'python cli/aipostway.py models',
-  'python cli/aipostway.py chat -m mock-chat -p "你好"',
+  'python cli/aipostway.py chat -m <your_model> -p "你好"',
   'python cli/aipostway.py agent --id <agent_id> --input "分析上季度销售"',
   'python cli/aipostway.py task --id <task_id>',
   'python cli/aipostway.py audit',
@@ -62,13 +62,13 @@ export function DeveloperPage() {
     curl: `curl -X POST http://localhost:8080/api/v1/gateway/chat/completions \\
   -H "Authorization: Bearer $AIPOSTWAY_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -d '{"model":"mock-chat","messages":[{"role":"user","content":"你好"}]}'`,
+  -d '{"model":"<your_model>","messages":[{"role":"user","content":"你好"}]}'`,
     python: `import httpx
 
 resp = httpx.post(
     "http://localhost:8080/api/v1/gateway/chat/completions",
     headers={"Authorization": f"Bearer {api_key}"},
-    json={"model": "mock-chat", "messages": [{"role": "user", "content": "你好"}]},
+    json={"model": "<your_model>", "messages": [{"role": "user", "content": "你好"}]},
 )
 print(resp.json()["choices"][0]["message"]["content"])`,
     typescript: `const res = await fetch('/api/v1/gateway/chat/completions', {
@@ -78,7 +78,7 @@ print(resp.json()["choices"][0]["message"]["content"])`,
     'Content-Type': 'application/json',
   },
   body: JSON.stringify({
-    model: 'mock-chat',
+    model: '<your_model>',
     messages: [{ role: 'user', content: '你好' }],
   }),
 });

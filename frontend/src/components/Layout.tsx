@@ -1,6 +1,5 @@
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity,
   Bot,
   Database,
   Gauge,
@@ -20,10 +19,7 @@ const NAV_GROUPS = [
   },
   {
     label: '模型与网关',
-    items: [
-      { to: '/models', label: '模型配置', icon: Sliders },
-      { to: '/gateway', label: '模型调用', icon: Activity },
-    ],
+    items: [{ to: '/models', label: '模型配置', icon: Sliders }],
   },
   {
     label: '智能体',
@@ -46,7 +42,6 @@ const NAV_GROUPS = [
 const TITLES: Record<string, string> = {
   '/dashboard': '仪表盘',
   '/models': '模型配置',
-  '/gateway': '模型调用',
   '/agents': 'Agents',
   '/capabilities': 'MCP 与 Skill',
   '/knowledge': '企业知识库',

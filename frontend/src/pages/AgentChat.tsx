@@ -54,6 +54,10 @@ export function AgentChatPage() {
   async function send() {
     const text = input.trim();
     if (!text || !agent || submitting) return;
+    if (!agent.model_name) {
+      toast('该 Agent 尚未绑定模型，请先在「模型配置」中添加并选择模型', 'error');
+      return;
+    }
     setSubmitting(true);
     setInput('');
     const key = `${Date.now()}-${Math.random()}`;
@@ -126,11 +130,10 @@ export function AgentChatPage() {
         <Link to={`/agents/${agentId}/settings`} className="btn sm ghost"><Settings2 /> 设置与审计</Link>
       </div>
 
-      {agent?.model_name?.startsWith('mock-') && (
+      {agent && !agent.model_name && (
         <div className="cc-demo-banner">
-          <span>当前使用本地演示模型，工具均为真实执行；</span>
-          <Link to="/models">配置真实厂商 API Key</Link>
-          <span>后由模型自主推理与编排工具。</span>
+          <span>该 Agent 尚未绑定模型，请先在「模型配置」中接入真实厂商并同步模型；</span>
+          <Link to="/models">前往模型配置</Link>
         </div>
       )}
 

@@ -9,10 +9,16 @@ class AgentCreate(BaseModel):
     type: str = Field(pattern="^(general|custom)$")
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
-    model_name: str = Field(default="mock-chat", min_length=1, max_length=128)
+    model_name: str = Field(min_length=1, max_length=128)
     system_prompt: str = Field(default="", max_length=8000)
     tool_refs: list[str] = Field(default_factory=list)
     config_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentUpdate(BaseModel):
+    model_name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=2000)
+    system_prompt: str | None = Field(default=None, max_length=8000)
 
 
 class AgentResourceCreate(BaseModel):
