@@ -18,9 +18,11 @@ class AuditService:
         if not principal.has("audit:read"):
             raise ForbiddenError()
 
-    async def list_tasks(self, principal: Principal, status: str | None = None, limit: int = 50) -> list[dict]:
+    async def list_tasks(
+        self, principal: Principal, status: str | None = None, limit: int = 50, agent_id: str | None = None
+    ) -> list[dict]:
         self._check(principal)
-        tasks = await self.repo.list_tasks(status, limit)
+        tasks = await self.repo.list_tasks(status, limit, agent_id)
         return [self._serialize(t) for t in tasks]
 
     async def get_task(self, task_id: str, principal: Principal) -> dict:

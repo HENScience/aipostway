@@ -16,9 +16,7 @@
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
 | **模型配置** | 多厂商接入（OpenAI 兼容 / Anthropic / mock）、多 API Key 池（权重、探活、故障转移）、自动拉取模型列表、连通性测试 |
 | **统一网关** | 所有模型调用的唯一出口，支持流式 SSE、三层限流、Token 计量、调用日志与 Key 冷却 |
-| **通用 Agent** | 基于 LangGraph 的 `Plan → Tool → Reflect → Report` 多轮推理，一句话生成分析报告 |
-| **自定义 Agent** | 自定义提示词、绑定数据文件或库表链接，分析数据并产出报告 |
-| **任务审计** | 查看历史任务、逐步执行轨迹（思考 / 工具 / 观察）与 Markdown 结果文档 |
+| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入对话，基于 LangGraph 的 `Plan → Tool → Reflect → Report` 多轮推理，SSE 流式展示阶段任务名、推理内容、工具调用结果，点击阶段可折叠展开明细；Agent 设置页内提供该 Agent 的历史任务审计与结果文档 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |
@@ -46,9 +44,9 @@ AIPostway/
 │   ├── uv.lock
 │   └── Dockerfile
 ├── frontend/                # React + TS 前端
-│   ├── src/pages/           # 10 个功能页面 + 登录页
-│   ├── src/components/      # 布局、通用 UI、图表
-│   ├── src/api/             # 类型化 API 客户端
+│   ├── src/pages/           # 8 个一级页面 + Agents 对话/设置审计二级页 + 登录页
+│   ├── src/components/      # 布局、通用 UI、图表、可折叠阶段轨迹
+│   ├── src/api/             # 类型化 API 客户端、SSE 流客户端
 │   ├── nginx.conf
 │   └── Dockerfile
 ├── cli/aipostway.py         # 命令行工具
@@ -82,7 +80,7 @@ AIPostway/
 start-docker.bat
 ```
 
-脚本会自动完成：定位 `docker compose` → 检查 Docker 引擎 → 缺失 `.env` 时从 `.env.example` 创建并生成随机 `JWT_SECRET`、`AIPOSTWAY_SECRET_KEY` 与数据库密码 → 执行 `docker compose up -d --build` → 打印服务状态与访问地址。
+脚本会自动完成：定位 `docker compose` → 检查 Docker 引擎 → 缺失 `.env` 时从 `.env.example` 创建并生成随机 `JWT_SECRET`、`AIPOSTWAY_SECRET_KEY` 与数据库密码 → 执行 `docker compose up -d --build` → 打印服务状态与访问地址。脚本正文采用 **GBK 编码 + `chcp 936` + CRLF 换行**，双击执行中文不乱码；执行完成或失败后均 `pause` 保留窗口，便于查看结果。
 
 如需同时启动可选 MySQL 实例：
 
@@ -304,6 +302,8 @@ uv run alembic upgrade head
 ### API
 
 Docker 模式下访问 http://localhost:8000/docs；本地开发模式下后端 8000 端口同样提供 Swagger / ReDoc（非生产环境）。
+
+Agent 任务支持 SSE 流式订阅 `GET /api/v1/agents/tasks/{task_id}/stream`，按阶段增量返回 `status / step / done` 事件；按 Agent 查询历史审计可使用 `GET /api/v1/audit/tasks?agent_id={agent_id}`。
 
 出站调用使用在「用户角色组织 → API Key」中创建的凭证（仅创建时返回一次明文，数据库仅存 SHA256 哈希）：
 

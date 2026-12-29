@@ -10,11 +10,15 @@ class AuditRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def list_tasks(self, status: str | None = None, limit: int = 50) -> list[AgentTask]:
+    async def list_tasks(
+        self, status: str | None = None, limit: int = 50, agent_id: str | None = None
+    ) -> list[AgentTask]:
         from sqlalchemy import desc
         stmt = select(AgentTask).order_by(desc(AgentTask.created_at)).limit(min(limit, 200))
         if status:
             stmt = stmt.where(AgentTask.status == status)
+        if agent_id:
+            stmt = stmt.where(AgentTask.agent_id == agent_id)
         return list((await self.db.execute(stmt)).scalars().all())
 
     async def get_task(self, task_id: str) -> AgentTask | None:

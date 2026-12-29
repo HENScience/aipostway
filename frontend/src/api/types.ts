@@ -110,6 +110,7 @@ export interface AgentStep {
   id: string;
   step_no: number;
   phase: string;
+  title?: string;
   thought: string;
   action: string;
   observation: string;

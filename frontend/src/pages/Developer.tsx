@@ -8,6 +8,8 @@ import { Badge, Card, Modal, StateView, formatTime, useToast } from '../componen
 const ENDPOINTS = [
   { method: 'POST', path: '/api/v1/gateway/chat/completions', desc: '统一模型调用（支持流式 SSE）', tag: '模型调用' },
   { method: 'POST', path: '/api/v1/agents/tasks', desc: '创建 Agent 异步任务', tag: 'Agent 运行' },
+  { method: 'GET', path: '/api/v1/agents/tasks/{task_id}/stream', desc: 'SSE 流式推送阶段、推理与工具结果', tag: 'Agent 运行' },
+  { method: 'GET', path: '/api/v1/audit/tasks?agent_id=...', desc: '按 Agent 查询历史任务审计', tag: '审计' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}', desc: '查询任务状态与步骤轨迹', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}/report', desc: '下载任务结果文档', tag: '审计' },
   { method: 'GET', path: '/api/v1/stats/overview', desc: '查询仪表盘统计数据', tag: '统计' },
@@ -16,13 +18,12 @@ const ENDPOINTS = [
 
 const CLI_LINES = [
   'export AIPOSTWAY_BASE_URL=http://localhost:8080',
-  'export AIPOSTWAY_API_KEY=apik_****',
-  'aipostway models list',
-  'aipostway chat -m mock-chat -p "你好"',
-  'aipostway agent run --id <agent_id> \\',
-  '  --input "分析上季度销售"',
-  'aipostway task status <task_id>',
-  'aipostway audit list',
+  'python cli/aipostway.py login --email admin@aipostway.com --password ******',
+  'python cli/aipostway.py models',
+  'python cli/aipostway.py chat -m mock-chat -p "你好"',
+  'python cli/aipostway.py agent --id <agent_id> --input "分析上季度销售"',
+  'python cli/aipostway.py task --id <task_id>',
+  'python cli/aipostway.py audit',
 ];
 
 export function DeveloperPage() {

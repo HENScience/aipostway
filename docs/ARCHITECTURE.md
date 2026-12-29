@@ -175,7 +175,7 @@ stateDiagram-v2
 - **通用 Agent**：自主分析用户输入 → 生成解决方案 → 多轮工具与思考（Web 检索、代码执行、模型调用、MCP 工具）→ 输出结构化报告（Markdown/HTML/PDF）。
 - **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
 - **状态持久化**：LangGraph Checkpointer 写入数据库，支持断点续跑与全过程回放；每一步的 `thought / action / observation / tokens / latency` 写入 `agent_step` 表供审计。
-- **长任务执行**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端轮询 `GET /api/v1/audit/tasks/{id}` 获取步骤轨迹与终态（后续可演进为 SSE）。
+- **长任务执行与流式输出**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端订阅 SSE `GET /api/v1/agents/tasks/{task_id}/stream` 按阶段增量接收 `status / step / done` 事件（`title / thought / action / observation / tokens / latency_ms`）。SSE 端点直接增量读取数据库，兼容本地内存模式与 Docker 独立 worker 进程，不依赖进程内事件总线；审计查询 `GET /api/v1/audit/tasks?agent_id=...` 支持按 Agent 过滤历史任务。
 
 ### 4.3 MCP 与 Skill 能力
 
@@ -307,6 +307,6 @@ Windows 环境：**使用 WSL2 运行 Docker Compose**，在 WSL 发行版中 cl
 | M0 基线 | 架构文档、功能说明、Ardot 产品图 | 三份基线评审通过 |
 | M1 平台骨架 | Docker Compose、认证/RBAC/组织、基础设施、前端布局与仪表盘 | 一键启动、健康检查通过、登录可用 |
 | M2 模型网关 | 厂商/多 Key/模型同步/代理/计量/统计 | 配置厂商后可在网关页完成一次真实模型调用并产生统计 |
-| M3 Agent 与审计 | 通用 Agent、自定义 Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、步骤可回放、报告可下载 |
+| M3 Agent 与审计 | 通用/自定义 Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、阶段 SSE 流式输出、步骤可回放、报告可下载 |
 | M4 开放能力 | REST API、CLI、OpenAPI 文档、API Key 授权 | 外部脚本可通过 API Key 调用模型与 Agent |
 | M5 知识库深化 | 解析、关键词/实体/事件抽取、Embedding、pgvector 检索、Agent 挂载 | 检索召回可用，Agent 可引用知识库 |

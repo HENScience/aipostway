@@ -17,8 +17,14 @@ def _svc(db: AsyncSession) -> AuditService:
 
 
 @router.get("/tasks")
-async def list_tasks(status: str | None = None, limit: int = 50, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
-    return await _svc(db).list_tasks(p, status, limit)
+async def list_tasks(
+    status: str | None = None,
+    limit: int = 50,
+    agent_id: str | None = None,
+    p: Principal = Depends(require_permission("audit:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _svc(db).list_tasks(p, status, limit, agent_id)
 
 
 @router.get("/tasks/{task_id}")

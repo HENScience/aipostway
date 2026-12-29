@@ -3,12 +3,10 @@ import {
   Activity,
   Bot,
   Database,
-  FileClock,
   Gauge,
   KeyRound,
   LogOut,
   Plug,
-  Settings2,
   Sliders,
   Terminal,
 } from 'lucide-react';
@@ -29,11 +27,7 @@ const NAV_GROUPS = [
   },
   {
     label: '智能体',
-    items: [
-      { to: '/agents/general', label: '通用 Agent', icon: Bot },
-      { to: '/agents/custom', label: '自定义 Agent', icon: Settings2 },
-      { to: '/audit', label: '任务审计', icon: FileClock },
-    ],
+    items: [{ to: '/agents', label: 'Agents', icon: Bot }],
   },
   {
     label: '数据与开放',
@@ -53,14 +47,18 @@ const TITLES: Record<string, string> = {
   '/dashboard': '仪表盘',
   '/models': '模型配置',
   '/gateway': '模型调用',
-  '/agents/general': '通用 Agent',
-  '/agents/custom': '自定义 Agent',
-  '/audit': '任务审计',
+  '/agents': 'Agents',
   '/capabilities': 'MCP 与 Skill',
   '/knowledge': '企业知识库',
   '/developer': 'API 与 CLI',
   '/admin': '用户·角色·组织',
 };
+
+function titleFor(pathname: string) {
+  if (/^\/agents\/[^/]+\/settings$/.test(pathname)) return 'Agent 设置与审计';
+  if (/^\/agents\/[^/]+$/.test(pathname)) return 'Agent 对话';
+  return TITLES[pathname] || 'AIPostway';
+}
 
 export function Layout({ user, onLogout }: { user: { display_name: string; email: string }; onLogout: () => void }) {
   const loc = useLocation();
@@ -114,7 +112,7 @@ export function Layout({ user, onLogout }: { user: { display_name: string; email
       <div className="main-column">
         <header className="topbar">
           <div>
-            <div className="topbar-title">{TITLES[loc.pathname] || 'AIPostway'}</div>
+            <div className="topbar-title">{titleFor(loc.pathname)}</div>
           </div>
           <div className="topbar-right">
             <span className="env-pill">网关运行中</span>

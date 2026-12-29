@@ -1,14 +1,14 @@
 @echo off
-chcp 65001 >nul 2>nul
+chcp 936 >nul 2>nul
 setlocal EnableExtensions
 cd /d "%~dp0"
 
 echo ============================================
-echo   AIPostway Windows ä¸€é”®å¯åŠ¨ (Docker Compose)
+echo   AIPostway Windows Ò»¼üÆô¶¯ (Docker Compose)
 echo ============================================
 echo.
 
-rem 1. å®šä½ Docker Composeï¼ˆä¼˜å…ˆ v2 æ’ä»¶ï¼Œå…¼å®¹æ—§ç‰ˆç‹¬ç«‹å‘½ä»¤ï¼‰
+rem 1. ¶¨Î» Docker Compose£¨ÓÅÏÈ v2 ²å¼ş£¬¼æÈİ¾É°æ¶ÀÁ¢ÃüÁî£©
 set "COMPOSE="
 docker compose version >nul 2>nul
 if not errorlevel 1 (
@@ -18,44 +18,44 @@ if not errorlevel 1 (
     if not errorlevel 1 set "COMPOSE=docker-compose"
 )
 if not defined COMPOSE (
-    echo [é”™è¯¯] æœªæ‰¾åˆ° docker composeï¼Œè¯·å…ˆå®‰è£… Docker Desktop for Windows å¹¶å¯ç”¨ WSL2 åç«¯ã€‚
+    echo [´íÎó] Î´ÕÒµ½ docker compose£¬ÇëÏÈ°²×° Docker Desktop for Windows ²¢ÆôÓÃ WSL2 ºó¶Ë¡£
     pause
     exit /b 1
 )
 
-rem 2. æ£€æŸ¥ Docker å¼•æ“æ˜¯å¦å·²å¯åŠ¨
+rem 2. ¼ì²é Docker ÒıÇæÊÇ·ñÒÑÆô¶¯
 docker info >nul 2>nul
 if errorlevel 1 (
-    echo [é”™è¯¯] Docker å¼•æ“æœªè¿è¡Œï¼Œè¯·å¯åŠ¨ Docker Desktop åé‡æ–°åŒå‡»æœ¬è„šæœ¬ã€‚
+    echo [´íÎó] Docker ÒıÇæÎ´ÔËĞĞ£¬ÇëÆô¶¯ Docker Desktop ºóÖØĞÂË«»÷±¾½Å±¾¡£
     pause
     exit /b 1
 )
 
-rem 3. ç¡®ä¿æ ¹ç›®å½•å­˜åœ¨ .envï¼›ç¼ºå¤±æ—¶ä»æ¨¡æ¿ç”Ÿæˆå¹¶å¡«å……éšæœºå¯†é’¥
+rem 3. È·±£¸ùÄ¿Â¼´æÔÚ .env£»È±Ê§Ê±´ÓÄ£°åÉú³É²¢Ìî³äËæ»úÃÜÔ¿
 if not exist ".env" (
     if not exist ".env.example" (
-        echo [é”™è¯¯] ç¼ºå°‘ .env.exampleï¼Œæ— æ³•åˆå§‹åŒ– .envã€‚
+        echo [´íÎó] È±ÉÙ .env.example£¬ÎŞ·¨³õÊ¼»¯ .env¡£
         pause
         exit /b 1
     )
     copy /y ".env.example" ".env" >nul
-    echo [ä¿¡æ¯] å·²åŸºäº .env.example åˆ›å»º .envï¼Œæ­£åœ¨ç”Ÿæˆéšæœºå®‰å…¨å¯†é’¥...
+    echo [ĞÅÏ¢] ÒÑ»ùÓÚ .env.example ´´½¨ .env£¬ÕıÔÚÉú³ÉËæ»ú°²È«ÃÜÔ¿...
     powershell -NoProfile -ExecutionPolicy Bypass -Command "$envPath = Join-Path (Get-Location) '.env'; $text = Get-Content -Raw -Encoding UTF8 $envPath; $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create(); $b1 = New-Object byte[] 32; $b2 = New-Object byte[] 32; $rng.GetBytes($b1); $rng.GetBytes($b2); $fernet = [Convert]::ToBase64String($b1).Replace('+','-').Replace('/','_'); $jwt = [BitConverter]::ToString($b2).Replace('-', '').ToLowerInvariant(); $dbpwd = [Convert]::ToBase64String($b2).Replace('+','-').Replace('/','_').Substring(0,20); $text = $text.Replace('replace-with-random-64-char-secret', $jwt).Replace('replace-with-generated-fernet-key', $fernet).Replace('DB_PASSWORD=change-me', ('DB_PASSWORD=' + $dbpwd)); [IO.File]::WriteAllText($envPath, $text, (New-Object System.Text.UTF8Encoding($false)))"
     if errorlevel 1 (
-        echo [è­¦å‘Š] éšæœºå¯†é’¥ç”Ÿæˆå¤±è´¥ï¼Œè¯·æ‰‹åŠ¨ç¼–è¾‘ .env ä¸­çš„ JWT_SECRET ä¸ AIPOSTWAY_SECRET_KEYã€‚
+        echo [¾¯¸æ] Ëæ»úÃÜÔ¿Éú³ÉÊ§°Ü£¬ÇëÊÖ¶¯±à¼­ .env ÖĞµÄ JWT_SECRET Óë AIPOSTWAY_SECRET_KEY¡£
     )
 )
 
-rem 4. å¯é€‰ï¼šä¼ å…¥ --mysql å‚æ•°æ—¶åŒæ—¶å¯åŠ¨ MySQL æœåŠ¡ï¼ˆé»˜è®¤ä»… PostgreSQLï¼‰
+rem 4. ¿ÉÑ¡£º´«Èë --mysql ²ÎÊıÊ±Í¬Ê±Æô¶¯ MySQL ·şÎñ£¨Ä¬ÈÏ½ö PostgreSQL£©
 set "PROFILE_ARGS="
 if /i "%~1"=="--mysql" set "PROFILE_ARGS=--profile mysql"
 
-echo [ä¿¡æ¯] æ­£åœ¨æ„å»ºå¹¶å¯åŠ¨å®¹å™¨ï¼Œé¦–æ¬¡è¿è¡Œéœ€è¦æ‹‰å–é•œåƒï¼Œè¯·è€å¿ƒç­‰å¾…...
+echo [ĞÅÏ¢] ÕıÔÚ¹¹½¨²¢Æô¶¯ÈİÆ÷£¬Ê×´ÎÔËĞĞĞèÒªÀ­È¡¾µÏñ£¬ÇëÄÍĞÄµÈ´ı...
 echo.
 %COMPOSE% %PROFILE_ARGS% up -d --build
 if errorlevel 1 (
     echo.
-    echo [é”™è¯¯] Docker Compose å¯åŠ¨å¤±è´¥ï¼Œè¯·æŸ¥çœ‹ä¸Šæ–¹æ—¥å¿—ã€‚
+    echo [´íÎó] Docker Compose Æô¶¯Ê§°Ü£¬Çë²é¿´ÉÏ·½ÈÕÖ¾¡£
     pause
     exit /b 1
 )
@@ -64,17 +64,17 @@ echo.
 %COMPOSE% %PROFILE_ARGS% ps
 echo.
 echo ============================================
-echo   AIPostway å·²å¯åŠ¨
+echo   AIPostway ÒÑÆô¶¯
 echo --------------------------------------------
-echo   ç®¡ç†å° Web   : http://localhost:8080
-echo   API æ–‡æ¡£     : http://localhost:8000/docs
+echo   ¹ÜÀíÌ¨ Web   : http://localhost:8080
+echo   API ÎÄµµ     : http://localhost:8000/docs
 echo   ReDoc        : http://localhost:8000/redoc
 echo   PostgreSQL   : localhost:5432
 echo   Redis        : localhost:6379
-echo   é»˜è®¤ç®¡ç†å‘˜   : admin@aipostway.com / Admin@123456
+echo   Ä¬ÈÏ¹ÜÀíÔ±   : admin@aipostway.com / Admin@123456
 echo --------------------------------------------
-echo   åœæ­¢æœåŠ¡     : %COMPOSE% down
-echo   ä½¿ç”¨ MySQL   : start-docker.bat --mysql
+echo   Í£Ö¹·şÎñ     : %COMPOSE% down
+echo   Ê¹ÓÃ MySQL   : start-docker.bat --mysql
 echo ============================================
 echo.
 pause

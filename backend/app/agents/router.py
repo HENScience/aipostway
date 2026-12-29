@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import time
+
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.repository import AgentsRepository
 from app.agents.schemas import AgentCreate, AgentOut, AgentResourceCreate, TaskCreate
 from app.agents.service import AgentsService
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
+from app.core.errors import ForbiddenError, NotFoundError
 from app.shared.deps import Principal, require_permission
+
+PHASE_TITLES = {
+    "Plan": "制定执行计划",
+    "Tool": "调用工具与分析数据",
+    "Reflect": "反思与证据校验",
+    "Report": "生成分析报告",
+}
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
@@ -45,3 +58,81 @@ async def list_resources(agent_id: str, p: Principal = Depends(require_permissio
 async def create_task(body: TaskCreate, p: Principal = Depends(require_permission("agent:run")), db: AsyncSession = Depends(get_db)):
     task = await _svc(db).create_task(body.agent_id, body.input_text, p)
     return {"id": task.id, "status": task.status, "agent_id": task.agent_id}
+
+
+@router.get("/tasks/{task_id}/stream")
+async def stream_task(
+    task_id: str,
+    p: Principal = Depends(require_permission("agent:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    """以 SSE 增量推送 Agent 任务阶段、推理内容与工具调用结果。
+
+    直接读取数据库增量，兼容本地内存模式与 Docker 独立 worker 进程，不丢事件。
+    """
+    task = await AgentsRepository(db).get_task(task_id)
+    if not task:
+        raise NotFoundError("任务不存在")
+    if not p.is_super_admin and task.org_id != p.org_id:
+        raise ForbiddenError("无权访问其他组织的任务")
+
+    async def event_generator():
+        seen: set[str] = set()
+        last_status: str | None = None
+        started = time.monotonic()
+        last_beat = started
+        while True:
+            async with SessionLocal() as session:
+                repo = AgentsRepository(session)
+                current = await repo.get_task(task_id)
+                if not current:
+                    yield f"event: error\ndata: {json.dumps({'message': '任务不存在'}, ensure_ascii=False)}\n\n"
+                    return
+                if current.status != last_status:
+                    last_status = current.status
+                    yield f"event: status\ndata: {json.dumps({'status': current.status}, ensure_ascii=False)}\n\n"
+                for step in await repo.list_steps(task_id):
+                    if step.id in seen:
+                        continue
+                    seen.add(step.id)
+                    payload = {
+                        "id": step.id,
+                        "step_no": step.step_no,
+                        "phase": step.phase,
+                        "title": PHASE_TITLES.get(step.phase, step.phase),
+                        "thought": step.thought,
+                        "action": step.action,
+                        "observation": step.observation,
+                        "tokens": step.tokens,
+                        "latency_ms": step.latency_ms,
+                    }
+                    yield f"event: step\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if current.status in ("succeeded", "failed"):
+                    done = {
+                        "status": current.status,
+                        "output_text": current.output_text,
+                        "output_doc_path": current.output_doc_path,
+                        "error_message": current.error_message,
+                        "tokens": current.tokens,
+                        "latency_ms": current.latency_ms,
+                    }
+                    yield f"event: done\ndata: {json.dumps(done, ensure_ascii=False)}\n\n"
+                    return
+            now = time.monotonic()
+            if now - started > 600:
+                yield "event: timeout\ndata: {}\n\n"
+                return
+            if now - last_beat > 20:
+                last_beat = now
+                yield ": keepalive\n\n"
+            await asyncio.sleep(0.3)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

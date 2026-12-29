@@ -6,13 +6,13 @@ import type { Me } from './api/types';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/ui';
 import { AdminPage } from './pages/Admin';
-import { AuditPage } from './pages/Audit';
+import { AgentChatPage } from './pages/AgentChat';
+import { AgentSettingsPage } from './pages/AgentSettings';
+import { AgentsPage } from './pages/Agents';
 import { CapabilitiesPage } from './pages/Capabilities';
-import { CustomAgentPage } from './pages/CustomAgent';
 import { DashboardPage } from './pages/Dashboard';
 import { DeveloperPage } from './pages/Developer';
 import { GatewayPage } from './pages/GatewayPage';
-import { GeneralAgentPage } from './pages/GeneralAgent';
 import { KnowledgePage } from './pages/Knowledge';
 import { LoginPage } from './pages/Login';
 import { ModelsPage } from './pages/Models';
@@ -55,9 +55,9 @@ function AppRoutes() {
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/models" element={<ModelsPage />} />
         <Route path="/gateway" element={<GatewayPage />} />
-        <Route path="/agents/general" element={<GeneralAgentPage />} />
-        <Route path="/agents/custom" element={<CustomAgentPage />} />
-        <Route path="/audit" element={<AuditPage />} />
+        <Route path="/agents" element={<AgentsPage />} />
+        <Route path="/agents/:agentId" element={<AgentChatPage />} />
+        <Route path="/agents/:agentId/settings" element={<AgentSettingsPage />} />
         <Route path="/capabilities" element={<CapabilitiesPage />} />
         <Route path="/knowledge" element={<KnowledgePage />} />
         <Route path="/developer" element={<DeveloperPage />} />
