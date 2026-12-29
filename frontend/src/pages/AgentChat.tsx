@@ -126,6 +126,14 @@ export function AgentChatPage() {
         <Link to={`/agents/${agentId}/settings`} className="btn sm ghost"><Settings2 /> 设置与审计</Link>
       </div>
 
+      {agent?.model_name?.startsWith('mock-') && (
+        <div className="cc-demo-banner">
+          <span>当前使用本地演示模型，工具均为真实执行；</span>
+          <Link to="/models">配置真实厂商 API Key</Link>
+          <span>后由模型自主推理与编排工具。</span>
+        </div>
+      )}
+
       <div className="cc-stream" ref={scrollRef}>
         {!runs.length && (
           <div className="cc-welcome">
@@ -148,6 +156,11 @@ export function AgentChatPage() {
           const elapsed = run.latency_ms >= 1000
             ? `${(run.latency_ms / 1000).toFixed(1)}s`
             : `${run.latency_ms}ms`;
+          const lastStep = run.steps[run.steps.length - 1];
+          const toolCount = run.steps.filter((s) => s.phase === 'Tool').length;
+          const currentAction = lastStep?.phase === 'Tool'
+            ? `调用 ${lastStep.title || '工具'}…`
+            : '正在推理…';
           return (
             <div className="cc-run" key={run.key}>
               <div className="cc-user">
@@ -160,9 +173,9 @@ export function AgentChatPage() {
                   {running ? (
                     <>
                       <Loader2 size={13} className="cc-spin" />
-                      <span>正在推理与调用工具</span>
+                      <span>{currentAction}</span>
                       <span className="cc-status-detail">
-                        {run.steps.length ? ` · 已完成 ${run.steps.length} 个阶段` : ' · 正在准备'}
+                        {toolCount ? ` · ${toolCount} 次工具调用` : ' · 正在准备'}
                       </span>
                     </>
                   ) : run.status === 'failed' ? (
@@ -170,9 +183,9 @@ export function AgentChatPage() {
                   ) : (
                     <>
                       <Check size={14} className="cc-check" />
-                      <span>执行完成</span>
+                      <span>完成</span>
                       <span className="cc-status-detail">
-                        {` · ${run.steps.length} 个阶段 · ${run.tokens.toLocaleString()} tok · ${elapsed}`}
+                        {` · ${toolCount} 次工具调用 · ${run.tokens.toLocaleString()} tok · ${elapsed}`}
                         {run.taskId && ` · #${run.taskId.slice(0, 8)}`}
                       </span>
                     </>
@@ -181,20 +194,21 @@ export function AgentChatPage() {
 
                 <StageTrace
                   steps={run.steps}
-                  activeStepId={running ? run.steps[run.steps.length - 1]?.id : null}
+                  activeStepId={running ? lastStep?.id : null}
+                  hideReport
                 />
 
                 {run.error && <div className="cc-error">{run.error}</div>}
 
                 {run.report && (
-                  <div className="cc-report">
-                    <div className="cc-report-head">
-                      <span><Check size={13} className="cc-check" /> 分析报告</span>
+                  <div className="cc-answer">
+                    <div className="cc-answer-head">
+                      <span><Check size={13} className="cc-check" /> 最终答复</span>
                       <button type="button" className="cc-link" onClick={() => downloadReport(run)}>
-                        <Download size={12} /> 下载 Markdown
+                        <Download size={12} /> 下载 .md
                       </button>
                     </div>
-                    <div className="cc-report-body">
+                    <div className="cc-answer-body">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{run.report}</ReactMarkdown>
                     </div>
                   </div>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 
 from fastapi import APIRouter, Depends
@@ -16,11 +17,21 @@ from app.core.errors import ForbiddenError, NotFoundError
 from app.shared.deps import Principal, require_permission
 
 PHASE_TITLES = {
+    "Think": "Thinking",
+    "Tool": "调用工具",
+    "Report": "最终答复",
     "Plan": "制定执行计划",
-    "Tool": "调用工具与分析数据",
     "Reflect": "反思与证据校验",
-    "Report": "生成分析报告",
 }
+
+
+def _step_title(phase: str, action: str) -> str:
+    """工具步骤直接以真实工具名作为标题，避免固定阶段名带来的死板感。"""
+    if phase == "Tool":
+        match = re.match(r"^([A-Za-z0-9_]+)", action or "")
+        if match:
+            return match.group(1)
+    return PHASE_TITLES.get(phase, phase)
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
@@ -99,7 +110,7 @@ async def stream_task(
                         "id": step.id,
                         "step_no": step.step_no,
                         "phase": step.phase,
-                        "title": PHASE_TITLES.get(step.phase, step.phase),
+                        "title": _step_title(step.phase, step.action),
                         "thought": step.thought,
                         "action": step.action,
                         "observation": step.observation,

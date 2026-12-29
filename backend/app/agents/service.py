@@ -6,8 +6,9 @@ import time
 import uuid
 from pathlib import Path
 
-from app.agents.graph import build_agent_graph
+from app.agents.graph import _system_instruction, build_agent_graph
 from app.agents.repository import AgentsRepository
+from app.agents.tools import build_tool_registry
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ForbiddenError, NotFoundError
@@ -138,22 +139,35 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             )
 
         try:
+            tool_schemas, tool_executors = await build_tool_registry(db, agent, resources)
+            resource_dicts = [
+                {"resource_type": r.resource_type, "name": r.name, "uri": r.uri}
+                for r in resources
+            ]
+            system_prompt = _system_instruction({
+                "system_prompt": agent.system_prompt,
+                "tool_schemas": tool_schemas,
+                "resources": resource_dicts,
+            })
             state = {
                 "input_text": task.input_text,
                 "system_prompt": agent.system_prompt,
                 "model_name": agent.model_name,
                 "tool_refs": agent.tool_refs or [],
-                "resources": [
-                    {"resource_type": r.resource_type, "name": r.name, "uri": r.uri}
-                    for r in resources
-                ],
+                "resources": resource_dicts,
                 "step_no": 0,
                 "max_steps": int(agent.config_json.get("max_steps", get_settings().agent_max_steps)),
-                "observations": [],
-                "plan": "",
+                "rounds": 0,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": task.input_text},
+                ],
+                "tool_schemas": tool_schemas,
+                "tool_executors": tool_executors,
                 "report": "",
                 "tokens": 0,
-                "need_more": False,
+                "last_tool_calls": [],
+                "has_tool_calls": False,
                 "principal": eff_principal,
                 "gateway": gateway,
                 "on_step": on_step,
@@ -165,7 +179,8 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             doc_path = storage / f"{task.id}.md"
             doc_path.write_text(
                 f"# {agent.name} 分析报告\n\n"
-                f"- 任务 ID：{task.id}\n- 输入：{task.input_text}\n- 模型：{agent.model_name}\n\n"
+                f"- 任务 ID：{task.id}\n- 输入：{task.input_text}\n- 模型：{agent.model_name}\n"
+                f"- 工具调用轮次：{result['rounds']}\n\n"
                 f"## 报告正文\n\n{report}\n",
                 encoding="utf-8",
             )

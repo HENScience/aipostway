@@ -321,20 +321,40 @@ tr:hover td { background: #FAFBFF; }
 .cc-link:hover { text-decoration: underline; }
 .cc-pending { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-secondary); padding: 6px 0; }
 
-/* 紧凑终端式阶段执行轨迹 */
-.cc-trace { margin: 0 0 6px; }
+.cc-demo-banner {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  padding: 7px 16px; font-size: 11.5px; color: #6B5B95;
+  background: #F5F2FF; border-bottom: 1px solid #E7E0FF;
+}
+.cc-demo-banner a { color: var(--brand); font-weight: 600; text-decoration: none; }
+.cc-demo-banner a:hover { text-decoration: underline; }
+
+/* Claude Code 式动态终端执行轨迹 */
+.cc-trace { margin: 0 0 8px; }
 .cc-trace-bar {
   display: flex; align-items: center; justify-content: space-between;
-  font-size: 11px; color: #94A3B8; padding: 2px 0 6px 20px;
+  font-size: 10.5px; color: #94A3B8; padding: 2px 0 4px 20px;
+  font-family: 'JetBrains Mono', Consolas, monospace;
 }
-.cc-step { border-top: 1px solid #F1F4FA; }
+.cc-step {
+  border-top: 1px solid #F1F4FA;
+  animation: ccIn 0.24s ease both;
+}
+.cc-step.is-active { border-top-color: #E4ECFB; }
 .cc-step-head {
-  width: 100%; display: flex; align-items: center; gap: 10px; padding: 7px 6px;
+  width: 100%; display: flex; align-items: center; gap: 9px; padding: 6px 6px;
   border: none; background: transparent; text-align: left; color: var(--text-primary);
   cursor: pointer; border-radius: 5px;
 }
 .cc-step-head:hover { background: #F7F9FD; }
-.cc-step-title { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.cc-step-title {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px; font-weight: 600; white-space: nowrap; color: #1E293B;
+}
+.cc-step-preview {
+  font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11px; color: #94A3B8;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
 .cc-step-action {
   font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11px; color: #64748B;
   background: #F1F5F9; border-radius: 4px; padding: 1px 7px;
@@ -375,45 +395,45 @@ tr:hover td { background: #FAFBFF; }
   background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; font-size: 12px;
 }
 
-/* 报告 Markdown 渲染 */
-.cc-report { margin-top: 16px; border: 1px solid var(--border); border-radius: 9px; background: #fff; overflow: hidden; }
-.cc-report-head {
+/* 最终答复 Markdown 渲染（Claude Code 式无框正文） */
+.cc-answer { margin-top: 14px; animation: ccIn 0.25s ease both; }
+.cc-answer-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 9px 14px; background: #FAFBFD; border-bottom: 1px solid var(--border);
-  font-size: 12.5px; font-weight: 650;
+  padding: 4px 0 8px; border-bottom: 1px solid #F1F4FA;
+  font-size: 11.5px; font-weight: 650; color: #475569;
 }
-.cc-report-head > span { display: inline-flex; align-items: center; gap: 6px; }
-.cc-report-body { padding: 16px 20px; font-size: 13px; line-height: 1.75; color: #1E293B; }
-.cc-report-body > *:first-child { margin-top: 0; }
-.cc-report-body > *:last-child { margin-bottom: 0; }
-.cc-report-body h1, .cc-report-body h2, .cc-report-body h3, .cc-report-body h4 {
+.cc-answer-head > span { display: inline-flex; align-items: center; gap: 6px; }
+.cc-answer-body { padding: 10px 0 2px; font-size: 13px; line-height: 1.75; color: #1E293B; }
+.cc-answer-body > *:first-child { margin-top: 0; }
+.cc-answer-body > *:last-child { margin-bottom: 0; }
+.cc-answer-body h1, .cc-answer-body h2, .cc-answer-body h3, .cc-answer-body h4 {
   color: #0F172A; line-height: 1.35; margin: 18px 0 8px; font-weight: 700;
 }
-.cc-report-body h1 { font-size: 18px; border-bottom: 1px solid #E8EDF7; padding-bottom: 6px; }
-.cc-report-body h2 { font-size: 15.5px; }
-.cc-report-body h3 { font-size: 14px; }
-.cc-report-body p { margin: 8px 0; }
-.cc-report-body ul, .cc-report-body ol { padding-left: 22px; margin: 8px 0; }
-.cc-report-body li { margin: 3px 0; }
-.cc-report-body strong { color: #0F172A; }
-.cc-report-body blockquote {
+.cc-answer-body h1 { font-size: 18px; border-bottom: 1px solid #E8EDF7; padding-bottom: 6px; }
+.cc-answer-body h2 { font-size: 15.5px; }
+.cc-answer-body h3 { font-size: 14px; }
+.cc-answer-body p { margin: 8px 0; }
+.cc-answer-body ul, .cc-answer-body ol { padding-left: 22px; margin: 8px 0; }
+.cc-answer-body li { margin: 3px 0; }
+.cc-answer-body strong { color: #0F172A; }
+.cc-answer-body blockquote {
   margin: 10px 0; padding: 6px 12px; border-left: 3px solid var(--brand);
   background: #F5F8FF; color: #475569;
 }
-.cc-report-body code {
+.cc-answer-body code {
   font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11.5px;
   background: #F1F5F9; color: #1D4ED8; padding: 1px 5px; border-radius: 4px;
 }
-.cc-report-body pre {
+.cc-answer-body pre {
   background: #121A2B; color: #DCE6F7; padding: 12px 14px; border-radius: 6px;
   overflow-x: auto; margin: 10px 0;
 }
-.cc-report-body pre code { background: transparent; color: inherit; padding: 0; }
-.cc-report-body table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 12.5px; }
-.cc-report-body th, .cc-report-body td { border: 1px solid #E2E8F0; padding: 6px 10px; text-align: left; }
-.cc-report-body th { background: #F8FAFD; font-weight: 650; }
-.cc-report-body hr { border: none; border-top: 1px solid #E8EDF7; margin: 16px 0; }
-.cc-report-body a { color: var(--brand); }
+.cc-answer-body pre code { background: transparent; color: inherit; padding: 0; }
+.cc-answer-body table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 12.5px; }
+.cc-answer-body th, .cc-answer-body td { border: 1px solid #E2E8F0; padding: 6px 10px; text-align: left; }
+.cc-answer-body th { background: #F8FAFD; font-weight: 650; }
+.cc-answer-body hr { border: none; border-top: 1px solid #E8EDF7; margin: 16px 0; }
+.cc-answer-body a { color: var(--brand); }
 
 /* 输入框 */
 .cc-composer {
@@ -435,3 +455,6 @@ tr:hover td { background: #FAFBFF; }
 .cc-send:hover:not(:disabled) { background: #1E293B; }
 .cc-send:disabled { opacity: 0.45; cursor: not-allowed; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes ccIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes ccPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+.cc-pulse { animation: ccPulse 1.4s ease-in-out infinite; }

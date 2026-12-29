@@ -159,20 +159,22 @@ backend/app/
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Plan: 接收任务
-  Plan --> ToolCall: 生成执行计划/思考
-  ToolCall --> Observe: 调用工具/MCP/Skill/模型
-  Observe --> Reflect: 汇总观察结果
-  Reflect --> ToolCall: 需要继续迭代(≤max_steps)
-  Reflect --> Report: 生成报告产物
-  Report --> Done: 落盘 + 写审计
-  ToolCall --> Failed: 超时/异常
+  [*] --> Reason: 接收任务，构造 system + user 上下文
+  Reason --> ToolCall: 模型返回 tool_calls(Function Calling)
+  Reason --> Answer: 模型不再请求工具，直接输出最终答复
+  ToolCall --> Observe: Tool Invoker 真实执行内置工具/MCP tools/call
+  Observe --> Reason: 将真实 tool 结果回灌对话历史(≤max_steps)
+  Answer --> Done: 落盘 + 写审计
+  ToolCall --> Failed: 不可恢复异常
   Observe --> Failed: 工具错误不可恢复
   Failed --> [*]
   Done --> [*]
 ```
 
-- **通用 Agent**：自主分析用户输入 → 生成解决方案 → 多轮工具与思考（Web 检索、代码执行、模型调用、MCP 工具）→ 输出结构化报告（Markdown/HTML/PDF）。
+- **不预设固定阶段**：步骤数量与顺序完全由模型自主决定（可 0 次工具直接回答，也可多轮连续调用多个工具）；每轮推理记为 `Think`，每次真实工具调用记为 `Tool`（含工具名、入参、真实输出），最终答复记为 `Report`。
+- **Function Calling**：OpenAI 兼容协议使用 `tools/tool_choice=auto`，Anthropic 使用 `tools/tool_use` 并归一化；`local://mock` 演示协议仅做确定性工具选择，工具执行与结果仍然真实，用于无 API Key 时验证工具链。
+- **真实工具集**：`calculator`（AST 安全求值）、`analyze_text`（CSV/JSON/文本统计与 3σ 异常检测）、`http_get`（SSRF 防护）、`list_files` / `read_file`（工作区路径越界防护）、`save_report`、`search_knowledge`、`get_skill_spec` 及已注册 MCP Server 的 `tools/call`。
+- **通用 Agent**：自主分析用户输入 → 按需调用真实工具获取证据 → 基于真实结果输出结构化 Markdown 报告。
 - **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
 - **状态持久化**：LangGraph Checkpointer 写入数据库，支持断点续跑与全过程回放；每一步的 `thought / action / observation / tokens / latency` 写入 `agent_step` 表供审计。
 - **长任务执行与流式输出**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端订阅 SSE `GET /api/v1/agents/tasks/{task_id}/stream` 按阶段增量接收 `status / step / done` 事件（`title / thought / action / observation / tokens / latency_ms`）。SSE 端点直接增量读取数据库，兼容本地内存模式与 Docker 独立 worker 进程，不依赖进程内事件总线；审计查询 `GET /api/v1/audit/tasks?agent_id=...` 支持按 Agent 过滤历史任务。

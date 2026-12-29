@@ -1,10 +1,18 @@
-"""LangGraph 状态机：规划 → 工具调用 → 反思 → 报告，逐步写入审计轨迹。"""
+"""Claude Code 式自主 Agent 循环：模型推理(Function Calling) ↔ 真实工具执行。
+
+不预设固定阶段与步骤数量：由模型自主决定何时思考、调用哪些工具、调用几轮，
+直到模型不再请求工具即输出最终答复；所有推理与真实工具输出逐步写入审计轨迹与 SSE。
+"""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
+
+from app.agents.tools import execute_tool_call
+from app.gateway.schemas import ChatRequest
 
 
 class AgentState(TypedDict):
@@ -15,117 +23,153 @@ class AgentState(TypedDict):
     resources: list[dict]
     step_no: int
     max_steps: int
-    observations: list[str]
-    plan: str
+    rounds: int
+    messages: list[dict]
+    tool_schemas: list[dict]
+    tool_executors: dict[str, Any]
     report: str
     tokens: int
-    need_more: bool
+    last_tool_calls: list[dict]
+    has_tool_calls: bool
     principal: Any
     gateway: Any
     on_step: Any
 
 
-async def _llm(state: AgentState, system: str, user: str) -> tuple[str, int]:
-    from app.gateway.schemas import ChatRequest
+def _system_instruction(state: AgentState) -> str:
+    base = state["system_prompt"] or "你是企业智能分析助手，基于可验证的工具结果给出结论。"
+    tools = ", ".join(s["function"]["name"] for s in state["tool_schemas"])
+    parts = [
+        base,
+        "你可以自主决定直接回答或调用工具；涉及数值计算、数据分析、文件与网络事实时，必须调用工具获取真实结果，禁止编造工具输出。",
+        f"可用工具：{tools or '（无）'}",
+        "工作风格参考 Claude Code：简短说明当前意图，逐步调用工具，基于真实结果给出清晰、结构化的最终答复（Markdown）。",
+    ]
+    if state["resources"]:
+        res = "; ".join(f"{r['name']}({r['resource_type']}:{r['uri']})" for r in state["resources"])
+        parts.append(f"已授权数据资源：{res}；读取时先用 list_files 查看路径，再用 read_file / analyze_text 分析。")
+    return "\n".join(parts)
 
-    body = ChatRequest(
-        model=state["model_name"],
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=0.3,
-        max_tokens=2048,
-    )
-    resp = await state["gateway"].chat(body, state["principal"])
-    content = resp["choices"][0]["message"]["content"]
-    tokens = int(resp.get("usage", {}).get("total_tokens", 0))
-    return content, tokens
 
-
-async def _record(state: AgentState, phase: str, thought: str, action: str, observation: str, tokens: int, latency_ms: int) -> None:
+async def _record(
+    state: AgentState, phase: str, thought: str, action: str,
+    observation: str, tokens: int, latency_ms: int,
+) -> None:
     state["step_no"] += 1
     state["tokens"] += tokens
-    await state["on_step"](state["step_no"], phase, thought, action, observation, tokens, latency_ms)
+    await state["on_step"](
+        state["step_no"], phase,
+        thought[:6000], action[:6000], observation[:12000], tokens, latency_ms,
+    )
 
 
-async def plan_node(state: AgentState) -> AgentState:
+async def reason_node(state: AgentState) -> AgentState:
+    """模型自主思考并决定是否发起工具调用；无工具调用时输出即最终答复。"""
     started = time.perf_counter()
-    system = state["system_prompt"] or "你是企业智能分析助手，先制定清晰的执行计划。"
-    user = f"请针对以下目标制定分步执行计划，并说明需要调用的数据或工具：\n{state['input_text']}"
-    text, tokens = await _llm(state, system, user)
-    state["plan"] = text
-    await _record(state, "Plan", "解析用户目标并拆解子任务", "llm.plan", text[:2000], tokens, int((time.perf_counter() - started) * 1000))
+    resp = await state["gateway"].chat_with_tools(
+        ChatRequest(model=state["model_name"], messages=state["messages"], temperature=0.3, max_tokens=2048),
+        state["principal"],
+        state["tool_schemas"],
+    )
+    content = resp.get("content") or ""
+    calls = resp.get("tool_calls") or []
+    tokens = int(resp.get("usage", {}).get("total_tokens", 0))
+    state["rounds"] += 1
+    state["last_tool_calls"] = calls
+    state["messages"] = state["messages"] + [{
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [
+            {"id": c["id"], "type": "function",
+             "function": {"name": c["name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
+            for c in calls
+        ],
+    }]
+    if calls:
+        await _record(
+            state, "Think", content or "正在决定下一步工具调用…", "", "", tokens,
+            int((time.perf_counter() - started) * 1000),
+        )
+    else:
+        state["report"] = content
+        state["has_tool_calls"] = False
+        await _record(
+            state, "Report", "基于真实执行结果给出最终答复", "", content, tokens,
+            int((time.perf_counter() - started) * 1000),
+        )
     return state
 
 
 async def tool_node(state: AgentState) -> AgentState:
-    started = time.perf_counter()
-    idx = len(state["observations"])
-    tool_refs = state["tool_refs"]
-    resources = state["resources"]
-    if tool_refs:
-        tool = tool_refs[idx % len(tool_refs)]
-        action = f"tool.invoke:{tool}"
-    elif resources:
-        res = resources[idx % len(resources)]
-        action = f"data.{res['resource_type']}:{res['name']}"
-    else:
-        action = "llm.analyze" if idx % 2 == 0 else "mcp:enterprise.data_query"
+    """真实执行模型选择的每一个工具，并将结果作为 tool 消息回灌。"""
+    calls = state["last_tool_calls"]
+    if not calls:
+        state["has_tool_calls"] = False
+        return state
+    tool_messages: list[dict] = []
+    for call in calls:
+        started = time.perf_counter()
+        name = call["name"]
+        args = call.get("arguments") or {}
+        observation, ok = await execute_tool_call(state["tool_executors"], name, args)
+        action = f"{name}({json.dumps(args, ensure_ascii=False, default=str)[:800]})"
+        tool_messages.append({
+            "role": "tool",
+            "tool_call_id": call.get("id", ""),
+            "name": name,
+            "content": observation,
+        })
+        await _record(
+            state, "Tool",
+            "工具真实执行" + ("" if ok else "（返回错误，模型可据此修正）"),
+            action, observation, 0, int((time.perf_counter() - started) * 1000),
+        )
+    state["messages"] = state["messages"] + tool_messages
+    state["last_tool_calls"] = []
+    state["has_tool_calls"] = True
+    return state
 
-    system = state["system_prompt"] or "你是企业智能分析助手。"
-    context = "; ".join(state["observations"][-3:])
-    user = (
-        f"目标：{state['input_text']}\n计划：{state['plan'][:800]}\n"
-        f"当前执行动作：{action}\n已有观察：{context}\n"
-        "请给出本轮的结构化观察结论与关键指标，不要编造无法验证的数据。"
+
+async def finish_node(state: AgentState) -> AgentState:
+    """达到最大轮次时基于真实轨迹收束回答，不额外制造固定阶段。"""
+    if state["report"]:
+        return state
+    started = time.perf_counter()
+    system = "你是企业分析助手。仅基于以上真实工具输出给出结构化 Markdown 结论，并说明已达最大工具轮次。"
+    resp = await state["gateway"].chat(
+        ChatRequest(
+            model=state["model_name"],
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": f"原始目标：{state['input_text']}\n请给出当前结论。"}],
+            temperature=0.3,
+            max_tokens=2048,
+        ),
+        state["principal"],
     )
-    text, tokens = await _llm(state, system, user)
-    state["observations"].append(text)
-    await _record(state, "Tool", f"选择 {action} 获取证据", action, text[:2000], tokens, int((time.perf_counter() - started) * 1000))
+    content = resp["choices"][0]["message"]["content"]
+    tokens = int(resp.get("usage", {}).get("total_tokens", 0))
+    state["report"] = content
+    await _record(state, "Report", "汇总已执行的工具结果并收束答复", "", content, tokens,
+                  int((time.perf_counter() - started) * 1000))
     return state
 
 
-async def reflect_node(state: AgentState) -> AgentState:
-    started = time.perf_counter()
-    system = "你是质量控制节点，判断当前证据是否足以生成最终报告，只回答 READY 或 CONTINUE 及简短理由。"
-    user = f"目标：{state['input_text']}\n观察摘要：{' | '.join(state['observations'])[:1500]}"
-    text, tokens = await _llm(state, system, user)
-    # 至少完成 2 轮工具/思考，达到上限或判定 READY 后进入报告阶段
-    state["need_more"] = len(state["observations"]) < 2 and state["step_no"] < state["max_steps"]
-    if "CONTINUE" in text.upper():
-        state["need_more"] = state["need_more"] or len(state["observations"]) < 3
-    await _record(state, "Reflect", "评估证据充分性", "llm.reflect", text[:1000], tokens, int((time.perf_counter() - started) * 1000))
-    return state
-
-
-async def report_node(state: AgentState) -> AgentState:
-    started = time.perf_counter()
-    system = "你是企业报告撰写专家，输出结构化 Markdown 报告，包含概述、关键发现、风险与建议。"
-    user = (
-        f"目标：{state['input_text']}\n执行计划：{state['plan'][:800]}\n"
-        f"观察记录：\n" + "\n".join(f"- {o[:500]}" for o in state["observations"]) +
-        "\n请生成完整分析报告。"
-    )
-    text, tokens = await _llm(state, system, user)
-    state["report"] = text
-    await _record(state, "Report", "汇总证据并生成结果文档", "report.write", text[:2000], tokens, int((time.perf_counter() - started) * 1000))
-    return state
-
-
-def route_after_reflect(state: AgentState) -> str:
-    return "tool_step" if state["need_more"] else "report_step"
+def route_after_tool(state: AgentState) -> str:
+    if state["has_tool_calls"] and state["rounds"] < state["max_steps"]:
+        return "reason_step"
+    return "finish_node"
 
 
 def build_agent_graph():
     graph = StateGraph(AgentState)
-    # 节点名不得与 AgentState 键名冲突（plan/report 是状态字段）
-    graph.add_node("plan_step", plan_node)
+    graph.add_node("reason_step", reason_node)
     graph.add_node("tool_step", tool_node)
-    graph.add_node("reflect_step", reflect_node)
-    graph.add_node("report_step", report_node)
-    graph.set_entry_point("plan_step")
-    graph.add_edge("plan_step", "tool_step")
-    graph.add_edge("tool_step", "reflect_step")
+    graph.add_node("finish_node", finish_node)
+    graph.set_entry_point("reason_step")
+    graph.add_edge("reason_step", "tool_step")
     graph.add_conditional_edges(
-        "reflect_step", route_after_reflect, {"tool_step": "tool_step", "report_step": "report_step"}
+        "tool_step", route_after_tool,
+        {"reason_step": "reason_step", "finish_node": "finish_node"},
     )
-    graph.add_edge("report_step", END)
+    graph.add_edge("finish_node", END)
     return graph.compile()

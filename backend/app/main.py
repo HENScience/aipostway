@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -81,6 +82,28 @@ async def _seed_demo(session: AsyncSession) -> None:
     logger.info("demo_seed_created", extra={"event": "seed"})
 
 
+SAMPLE_SALES_CSV = """业务线,季度,收入_万元,成本_万元,毛利率_%,客户数,工单量
+云服务,Q1,1280,742,42.0,318,124
+云服务,Q2,1465,812,44.6,352,131
+企业软件,Q1,960,510,46.9,214,88
+企业软件,Q2,1088,561,48.4,239,92
+智能硬件,Q1,720,585,18.8,156,210
+智能硬件,Q2,695,662,4.7,149,347
+数据服务,Q1,540,268,50.4,97,45
+数据服务,Q2,612,296,51.6,108,49
+"""
+
+
+async def _seed_sample_data() -> None:
+    """为非生产环境注入一份真实 CSV 数据文件，供 Agent 演示真实工具分析。"""
+    folder = Path(get_settings().storage_dir) / "samples"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "quarterly_sales.csv"
+    if not target.exists():
+        target.write_text(SAMPLE_SALES_CSV, encoding="utf-8")
+        logger.info("sample_data_created", extra={"event": "seed_sample", "path": str(target)})
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -90,6 +113,7 @@ async def lifespan(app: FastAPI):
         await AuthService(AuthRepository(session)).bootstrap_admin()
         if s.env != "production":
             await _seed_demo(session)
+            await _seed_sample_data()
     logger.info("api_started", extra={"event": "startup", "env": s.env, "db_dialect": s.db_dialect})
     yield
     logger.info("api_shutting_down", extra={"event": "shutdown"})
