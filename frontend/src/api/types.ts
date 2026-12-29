@@ -133,6 +133,33 @@ export interface AgentTask {
   steps?: AgentStep[];
 }
 
+export interface AgentSession {
+  id: string;
+  agent_id: string;
+  title: string;
+  summary_preview: string;
+  compressed_task_count: number;
+  title_auto_named: boolean;
+  task_count: number;
+  last_active_at: string;
+}
+
+export interface SessionTask {
+  id: string;
+  agent_id: string;
+  session_id: string | null;
+  status: string;
+  input_text: string;
+  output_text: string | null;
+  tokens: number;
+  latency_ms: number;
+  error_message: string | null;
+  retry_of_task_id: string | null;
+  report_storage: 'minio' | 'local';
+  created_at: string;
+  steps: AgentStep[];
+}
+
 export interface McpServer {
   id: string;
   name: string;

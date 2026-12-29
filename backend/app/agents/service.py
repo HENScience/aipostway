@@ -9,6 +9,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.agents.graph import _system_instruction, build_agent_graph
+from app.agents.memory import auto_title_session, build_context_messages, ensure_session, touch_session
 from app.agents.repository import AgentsRepository
 from app.agents.tools import build_tool_registry
 from app.core.config import get_settings
@@ -125,7 +126,12 @@ class AgentsService:
         return await self.repo.get_resources(agent_id)
 
     async def create_task(
-        self, agent_id: str, input_text: str, principal: Principal, session_id: str | None = None
+        self,
+        agent_id: str,
+        input_text: str,
+        principal: Principal,
+        session_id: str | None = None,
+        retry_of_task_id: str | None = None,
     ) -> AgentTask:
         self._check(principal, "agent:run")
         agent = await self.repo.get_agent(agent_id)
@@ -133,13 +139,16 @@ class AgentsService:
             raise NotFoundError("Agent 不存在或未启用")
         if not principal.is_super_admin and agent.org_id != principal.org_id:
             raise ForbiddenError("无权访问其他组织的 Agent")
+        session = await ensure_session(self.repo.db, principal, agent_id, session_id)
+        await touch_session(self.repo.db, session)
         task = AgentTask(
             org_id=principal.org_id,
             agent_id=agent_id,
             status="queued",
             input_text=input_text,
             created_by=principal.user_id,
-            session_id=session_id,
+            session_id=session.id,
+            retry_of_task_id=retry_of_task_id,
         )
         await self.repo.save(task)
         payload = {"task_id": task.id, "org_id": principal.org_id}
@@ -147,6 +156,36 @@ class AgentsService:
         if get_settings().redis_memory:
             asyncio.create_task(execute_agent_task(task.id, principal))
         return task
+
+    async def create_session(self, agent_id: str, principal: Principal, title: str = "新建会话"):
+        self._check(principal, "agent:run")
+        agent = await self.repo.get_agent(agent_id)
+        if not agent:
+            raise NotFoundError("Agent 不存在")
+        if not principal.is_super_admin and agent.org_id != principal.org_id:
+            raise ForbiddenError("无权访问其他组织的 Agent")
+        return await ensure_session(self.repo.db, principal, agent_id, None)
+
+    async def rename_session(self, agent_id: str, session_id: str, title: str, principal: Principal):
+        self._check(principal, "agent:run")
+        session = await self.repo.get_session(session_id)
+        if not session or session.agent_id != agent_id or session.is_deleted:
+            raise NotFoundError("会话不存在")
+        if not principal.is_super_admin and (session.org_id != principal.org_id or session.user_id != principal.user_id):
+            raise ForbiddenError("无权修改其他用户的会话")
+        session.title = title.strip()[:128]
+        await self.repo.db.commit()
+        return session
+
+    async def delete_session(self, agent_id: str, session_id: str, principal: Principal) -> None:
+        self._check(principal, "agent:run")
+        session = await self.repo.get_session(session_id)
+        if not session or session.agent_id != agent_id or session.is_deleted:
+            raise NotFoundError("会话不存在")
+        if not principal.is_super_admin and (session.org_id != principal.org_id or session.user_id != principal.user_id):
+            raise ForbiddenError("无权删除其他用户的会话")
+        session.is_deleted = True
+        await self.repo.db.commit()
 
 
 async def execute_agent_task(task_id: str, principal: Principal | None = None) -> None:
@@ -204,8 +243,30 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
                 "tool_schemas": tool_schemas,
                 "resources": resource_dicts,
             })
+            session = await repo.get_session(task.session_id) if task.session_id else None
+            if not session:
+                from app.models import AgentSession
+                session = AgentSession(
+                    org_id=task.org_id,
+                    agent_id=agent.id,
+                    user_id=task.created_by or "",
+                    title="新建会话",
+                    summary="",
+                    compressed_task_count=0,
+                    title_auto_named=False,
+                    created_by=task.created_by,
+                )
+                db.add(session)
+                await db.commit()
+                await db.refresh(session)
+                task.session_id = session.id
+                await db.commit()
+            context_messages = await build_context_messages(
+                db, session, task, gateway, eff_principal, agent.model_name, system_prompt
+            )
             state = {
                 "input_text": task.input_text,
+                "task_id": task.id,
                 "system_prompt": agent.system_prompt,
                 "model_name": agent.model_name,
                 "tool_refs": agent.tool_refs or [],
@@ -213,10 +274,7 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
                 "step_no": 0,
                 "max_steps": int(agent.config_json.get("max_steps", get_settings().agent_max_steps)),
                 "rounds": 0,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": task.input_text},
-                ],
+                "messages": context_messages,
                 "tool_schemas": tool_schemas,
                 "tool_executors": tool_executors,
                 "report": "",
@@ -246,6 +304,9 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             task.tokens = int(result["tokens"])
             task.latency_ms = int((time.perf_counter() - started) * 1000)
             await db.commit()
+            await auto_title_session(
+                db, session, task.input_text, report, gateway, eff_principal, agent.model_name
+            )
             logger.info("agent_task_succeeded", extra={"event": "task_done", "task_id": task.id})
         except Exception as exc:
             task.status = "failed"

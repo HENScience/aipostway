@@ -46,6 +46,26 @@ class TaskCreate(BaseModel):
     agent_id: str
     input_text: str = Field(min_length=1, max_length=8000)
     session_id: str | None = Field(default=None, max_length=64)
+    retry_of_task_id: str | None = Field(default=None, max_length=36)
+
+
+class SessionCreate(BaseModel):
+    title: str = Field(default="新建会话", min_length=1, max_length=128)
+
+
+class SessionUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=128)
+
+
+class SessionOut(BaseModel):
+    id: str
+    agent_id: str
+    title: str
+    summary_preview: str = ""
+    compressed_task_count: int = 0
+    title_auto_named: bool = False
+    task_count: int = 0
+    last_active_at: str
 
 
 class StepOut(BaseModel):

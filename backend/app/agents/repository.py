@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Agent, AgentResource, AgentStep, AgentTask
+from app.models import Agent, AgentResource, AgentSession, AgentStep, AgentTask
 
 
 class AgentsRepository:
@@ -52,3 +52,31 @@ class AgentsRepository:
     async def append_step(self, step: AgentStep) -> None:
         self.db.add(step)
         await self.db.commit()
+
+    async def list_sessions(
+        self, agent_id: str, org_id: str | None = None, user_id: str | None = None, limit: int = 100
+    ) -> list[AgentSession]:
+        stmt = select(AgentSession).where(
+            AgentSession.agent_id == agent_id, AgentSession.is_deleted.is_(False)
+        )
+        if org_id:
+            stmt = stmt.where(AgentSession.org_id == org_id)
+        if user_id:
+            stmt = stmt.where(AgentSession.user_id == user_id)
+        return list(
+            (await self.db.execute(stmt.order_by(desc(AgentSession.last_active_at)).limit(min(limit, 200))))
+            .scalars()
+            .all()
+        )
+
+    async def get_session(self, session_id: str) -> AgentSession | None:
+        return await self.db.get(AgentSession, session_id)
+
+    async def list_session_tasks(self, session_id: str, limit: int = 100) -> list[AgentTask]:
+        stmt = (
+            select(AgentTask)
+            .where(AgentTask.session_id == session_id)
+            .order_by(AgentTask.created_at, AgentTask.id)
+            .limit(min(limit, 200))
+        )
+        return list((await self.db.execute(stmt)).scalars().all())

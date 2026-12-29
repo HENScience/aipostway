@@ -17,6 +17,7 @@ from app.gateway.schemas import ChatRequest
 
 class AgentState(TypedDict):
     input_text: str
+    task_id: str
     system_prompt: str
     model_name: str
     tool_refs: list[str]
@@ -66,8 +67,15 @@ async def _record(
 async def reason_node(state: AgentState) -> AgentState:
     """模型自主思考并决定是否发起工具调用；无工具调用时输出即最终答复。"""
     started = time.perf_counter()
+    # 严格隔离：仅投递本次任务执行期间产生的 tool 消息，历史工具输出绝不回灌模型
+    current_task = state.get("task_id", "")
+    messages = [
+        {k: v for k, v in m.items() if k != "_task_id"}
+        for m in state["messages"]
+        if m.get("role") != "tool" or m.get("_task_id") == current_task
+    ]
     resp = await state["gateway"].chat_with_tools(
-        ChatRequest(model=state["model_name"], messages=state["messages"], temperature=0.3, max_tokens=2048),
+        ChatRequest(model=state["model_name"], messages=messages, temperature=0.3, max_tokens=2048),
         state["principal"],
         state["tool_schemas"],
     )
@@ -118,6 +126,7 @@ async def tool_node(state: AgentState) -> AgentState:
             "tool_call_id": call.get("id", ""),
             "name": name,
             "content": observation,
+            "_task_id": state.get("task_id", ""),
         })
         await _record(
             state, "Tool",

@@ -180,6 +180,20 @@ class AgentResource(Base, TimestampMixin):
     meta_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
 
+class AgentSession(Base, TimestampMixin):
+    """Agent 会话：承载短期上下文（历史问答）与长期记忆（压缩摘要）。"""
+    __tablename__ = "agent_sessions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    org_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(128), default="新建会话", nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    compressed_task_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    title_auto_named: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_active_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class AgentTask(Base, TimestampMixin):
     __tablename__ = "agent_tasks"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -194,6 +208,7 @@ class AgentTask(Base, TimestampMixin):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    retry_of_task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class AgentStep(Base, TimestampMixin):

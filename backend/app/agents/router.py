@@ -10,7 +10,10 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.repository import AgentsRepository
-from app.agents.schemas import AgentCreate, AgentOut, AgentResourceCreate, AgentUpdate, TaskCreate
+from app.agents.schemas import (
+    AgentCreate, AgentOut, AgentResourceCreate, AgentUpdate,
+    SessionCreate, SessionUpdate, TaskCreate,
+)
 from app.agents.service import AgentsService
 from app.core.database import SessionLocal, get_db
 from app.core.errors import ForbiddenError, NotFoundError
@@ -70,10 +73,120 @@ async def list_resources(agent_id: str, p: Principal = Depends(require_permissio
     return await _svc(db).list_resources(agent_id, p)
 
 
+@router.get("/{agent_id}/sessions")
+async def list_sessions(
+    agent_id: str,
+    p: Principal = Depends(require_permission("agent:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    repo = AgentsRepository(db)
+    sessions = await repo.list_sessions(
+        agent_id,
+        None if p.is_super_admin else p.org_id,
+        None if p.is_super_admin else p.user_id,
+    )
+    result = []
+    for s in sessions:
+        tasks = await repo.list_session_tasks(s.id)
+        result.append({
+            "id": s.id,
+            "agent_id": s.agent_id,
+            "title": s.title,
+            "summary_preview": (s.summary or "")[:120],
+            "compressed_task_count": s.compressed_task_count,
+            "title_auto_named": s.title_auto_named,
+            "task_count": len(tasks),
+            "last_active_at": s.last_active_at.isoformat(),
+        })
+    return result
+
+
+@router.post("/{agent_id}/sessions", status_code=201)
+async def create_session(
+    agent_id: str,
+    body: SessionCreate | None = None,
+    p: Principal = Depends(require_permission("agent:run")),
+    db: AsyncSession = Depends(get_db),
+):
+    s = await _svc(db).create_session(agent_id, p, (body.title if body else "新建会话") or "新建会话")
+    return {"id": s.id, "agent_id": s.agent_id, "title": s.title, "task_count": 0, "last_active_at": s.last_active_at.isoformat()}
+
+
+@router.patch("/{agent_id}/sessions/{session_id}")
+async def rename_session(
+    agent_id: str,
+    session_id: str,
+    body: SessionUpdate,
+    p: Principal = Depends(require_permission("agent:run")),
+    db: AsyncSession = Depends(get_db),
+):
+    s = await _svc(db).rename_session(agent_id, session_id, body.title, p)
+    return {"id": s.id, "title": s.title}
+
+
+@router.delete("/{agent_id}/sessions/{session_id}", status_code=204)
+async def delete_session(
+    agent_id: str,
+    session_id: str,
+    p: Principal = Depends(require_permission("agent:run")),
+    db: AsyncSession = Depends(get_db),
+):
+    await _svc(db).delete_session(agent_id, session_id, p)
+
+
+@router.get("/{agent_id}/sessions/{session_id}/tasks")
+async def list_session_tasks(
+    agent_id: str,
+    session_id: str,
+    p: Principal = Depends(require_permission("agent:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    repo = AgentsRepository(db)
+    session = await repo.get_session(session_id)
+    if not session or session.agent_id != agent_id or session.is_deleted:
+        raise NotFoundError("会话不存在")
+    if not p.is_super_admin and (session.org_id != p.org_id or session.user_id != p.user_id):
+        raise ForbiddenError("无权访问其他用户的会话")
+    result = []
+    for t in await repo.list_session_tasks(session_id):
+        steps = await repo.list_steps(t.id)
+        result.append({
+            "id": t.id,
+            "agent_id": t.agent_id,
+            "session_id": t.session_id,
+            "status": t.status,
+            "input_text": t.input_text,
+            "output_text": t.output_text,
+            "tokens": t.tokens,
+            "latency_ms": t.latency_ms,
+            "error_message": t.error_message,
+            "retry_of_task_id": t.retry_of_task_id,
+            "report_storage": "minio" if (t.output_doc_path or "").startswith("minio://") else "local",
+            "created_at": t.created_at.isoformat(),
+            "steps": [
+                {
+                    "id": s.id, "step_no": s.step_no, "phase": s.phase,
+                    "title": _step_title(s.phase, s.action),
+                    "thought": s.thought, "action": s.action, "observation": s.observation,
+                    "tokens": s.tokens, "latency_ms": s.latency_ms,
+                }
+                for s in steps
+            ],
+        })
+    return result
+
+
 @router.post("/tasks", status_code=202)
 async def create_task(body: TaskCreate, p: Principal = Depends(require_permission("agent:run")), db: AsyncSession = Depends(get_db)):
-    task = await _svc(db).create_task(body.agent_id, body.input_text, p, body.session_id)
-    return {"id": task.id, "status": task.status, "agent_id": task.agent_id, "session_id": task.session_id}
+    task = await _svc(db).create_task(
+        body.agent_id, body.input_text, p, body.session_id, body.retry_of_task_id
+    )
+    return {
+        "id": task.id,
+        "status": task.status,
+        "agent_id": task.agent_id,
+        "session_id": task.session_id,
+    }
 
 
 @router.get("/tasks/{task_id}/stream")

@@ -174,6 +174,7 @@ stateDiagram-v2
 
 - **不预设固定阶段**：步骤数量与顺序完全由模型自主决定（可 0 次工具直接回答，也可多轮连续调用多个工具）；每轮推理记为 `Think`，每次真实工具调用记为 `Tool`（含工具名、入参、真实输出），最终答复记为 `Report`。
 - **Function Calling**：仅支持真实模型厂商；OpenAI 兼容协议使用 `tools/tool_choice=auto`，Anthropic 使用 `tools/tool_use` 并归一化。已移除本地演示模型与所有 `mock-` 前缀模型（迁移 `0003_remove_mock`），Agent 必须绑定真实模型方可执行任务。
+- **会话与记忆隔离**（迁移 `0005_agent_sessions`）：`agent_sessions` 保存会话标题、压缩摘要 `summary` 与已压缩轮数 `compressed_task_count`；`build_context_messages` 仅从历史成功任务提取 `user/assistant` 问答文本，不注入任何 `tool`/`tool_calls` 消息；本次任务的工具消息带 `_task_id` 标记并在 `reason_node` 入口严格过滤；上下文超过模型预算时调用模型压缩较早问答为长期摘要，保留最近两轮原文；任务成功后调用 `auto_title_session` 为默认「新建会话」自动命名。
 - **真实工具集**：`calculator`（AST 安全求值）、`analyze_text`（CSV/JSON/文本统计与 3σ 异常检测）、`http_get`（SSRF 防护）、`list_files` / `read_file`（工作区路径越界防护）、`save_report`、`search_knowledge`、`get_skill_spec` 及已注册 MCP Server 的 `tools/call`。
 - **通用 Agent**：自主分析用户输入 → 按需调用真实工具获取证据 → 基于真实结果输出结构化 Markdown 报告。
 - **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
