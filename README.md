@@ -15,7 +15,7 @@
 | --- | --- |
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
 | **模型配置** | 单一模块整合厂商/Key 与网关调用：多厂商接入（OpenAI 兼容 / Anthropic）、多 API Key 池（权重、探活、故障转移）、模型目录同步与增删改、在线调试、流式 SSE、调用日志、三层限流与 Token 计量 |
-| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
+| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；任务完成后报告 Markdown 归档到 MinIO 对象存储，并在对话框右侧直接预览/下载；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |
@@ -30,7 +30,8 @@
 | 包管理 | `uv` + `pyproject.toml` + `uv.lock` | 后端依赖统一由 uv 管理 |
 | 数据库 | PostgreSQL（含 pgvector）/ MySQL 8 / SQLite（仅本地开发） | SQLAlchemy 2.0 async + Alembic |
 | 缓存与队列 | Redis 7.2（滑动窗口限流、缓存、Redis Stream 任务队列） | 本地开发可切换内存实现 |
-| 部署 | Docker Compose（Windows 推荐 WSL2） | `postgres` / `redis` / `api` / `worker` / `web` |
+| 对象存储 | MinIO（Agent 报告 Markdown 归档与 presigned 链接） | 本地开发可关闭并回退本地磁盘 |
+| 部署 | Docker Compose（Windows 推荐 WSL2） | `postgres` / `redis` / `minio` / `api` / `worker` / `web` |
 
 ## 目录结构
 
@@ -67,7 +68,7 @@ AIPostway/
 
 ### 方式一：Docker Compose 部署（推荐）
 
-一键启动 PostgreSQL(pgvector) + Redis + API + Worker + Nginx Web 全套服务。
+一键启动 PostgreSQL(pgvector) + Redis + MinIO + API + Worker + Nginx Web 全套服务。
 
 #### Windows
 
@@ -109,7 +110,7 @@ docker compose ps
 
 #### 访问地址与常用命令
 
-Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipostway`，Windows 脚本另设 `COMPOSE_PROJECT_NAME=aipostway`），容器统一命名为 `aipostway-postgres-1`、`aipostway-redis-1`、`aipostway-api-1`、`aipostway-worker-1`、`aipostway-web-1`，网络 `aipostway_default`、数据卷 `aipostway_*`。
+Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipostway`，Windows 脚本另设 `COMPOSE_PROJECT_NAME=aipostway`），容器统一命名为 `aipostway-postgres-1`、`aipostway-redis-1`、`aipostway-minio-1`、`aipostway-api-1`、`aipostway-worker-1`、`aipostway-web-1`，网络 `aipostway_default`、数据卷 `aipostway_*`。
 
 | 服务 | 地址 |
 | --- | --- |
@@ -119,6 +120,7 @@ Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipo
 | OpenAPI Schema | http://localhost:8080/openapi.json |
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
+| MinIO S3 API / 控制台 | `localhost:9000` / `localhost:9001`（默认 `minioadmin` / `minioadmin`） |
 
 ```bash
 docker compose logs -f api          # 查看 API 日志
@@ -275,7 +277,12 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 | `AIPOSTWAY_SECRET_KEY` | 占位值 | Fernet 密钥，用于加密厂商 API Key（32 字节 url-safe base64） |
 | `CORS_ORIGINS` | `http://localhost:8080,...` | 允许的前端来源，逗号分隔 |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` | `admin@aipostway.com` / `Admin@123456` | 首次启动创建的默认管理员 |
-| `STORAGE_DIR` | `/app/storage` | Agent 报告与上传文件存储目录 |
+| `STORAGE_DIR` | `/app/storage` | Agent 报告本地副本与上传文件存储目录（MinIO 不可用时作为回退） |
+| `MINIO_ENABLED` | `true` | 是否将 Agent 报告上传至 MinIO；关闭后仅写本地磁盘 |
+| `MINIO_ENDPOINT` | `minio:9000` | MinIO S3 端点（不含 http://） |
+| `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | `minioadmin` / `minioadmin` | MinIO 访问凭据 |
+| `MINIO_BUCKET` | `aipostway-reports` | 报告存储桶（不存在时自动创建） |
+| `MINIO_SECURE` | `false` | 是否使用 HTTPS 连接 MinIO |
 | `RATE_LIMIT_RPM` | `600` | 网关每分钟请求限流阈值 |
 | `AGENT_MAX_STEPS` | `8` | Agent 最大执行轮次 |
 | `UPSTREAM_TIMEOUT_SECONDS` | `120` | 上游模型请求超时（秒） |
@@ -343,6 +350,7 @@ python cli/aipostway.py audit
 ## 已知边界
 
 - 平台已移除本地演示模型及所有 `mock-` 前缀模型：使用前必须在「模型配置」中接入 OpenAI 兼容或 Anthropic 厂商、填入真实 API Key 并同步/新增模型，再在创建 Agent 时绑定该模型；未绑定模型的 Agent 无法执行任务。
+- MinIO 官方 Docker Hub / Quay 镜像已于 2025 年下架或限制匿名拉取，Compose 使用社区同源构建 `coollabsio/minio:RELEASE.2025-10-15T17-29-55Z`；如需迁移至自建 S3 兼容存储，只需调整 `MINIO_*` 环境变量。
 - 企业知识库当前为**页面骨架**：支持知识库与文档元数据管理，解析、关键词/实体/事件抽取、Embedding 与向量入库尚未实现，`search_knowledge` 工具仅检索已有分块，不提供虚假检索结果。
 - `ENV=local` 仅用于开发冒烟，生产环境请使用 Docker Compose 或真实 PostgreSQL/Redis，并替换全部默认密钥与管理员密码。
 - Windows 本地直接运行需 Python 3.12+ 与 Node.js 18+；生产与团队部署推荐 Docker Desktop（WSL2）或 Linux 服务器。

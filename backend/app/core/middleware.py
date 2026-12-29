@@ -55,9 +55,15 @@ def register_middlewares(app: FastAPI) -> None:
     async def validation_handler(request: Request, exc: RequestValidationError):
         from app.core.errors import ValidationError
 
+        fields = []
+        for item in exc.errors()[:10]:
+            clean = {k: v for k, v in item.items() if k != "ctx"}
+            if "ctx" in item:
+                clean["ctx"] = {k: str(v) for k, v in item["ctx"].items()}
+            fields.append(clean)
         return JSONResponse(
             status_code=422,
-            content=ValidationError("请求参数不合法", details={"fields": exc.errors()[:10]}).to_dict(
+            content=ValidationError("请求参数不合法", details={"fields": fields}).to_dict(
                 request_id_var.get()
             ),
         )

@@ -131,6 +131,7 @@ async def stream_task(
                         "error_message": current.error_message,
                         "tokens": current.tokens,
                         "latency_ms": current.latency_ms,
+                        "report_storage": "minio" if (current.output_doc_path or "").startswith("minio://") else "local",
                     }
                     yield f"event: done\ndata: {json.dumps(done, ensure_ascii=False)}\n\n"
                     return

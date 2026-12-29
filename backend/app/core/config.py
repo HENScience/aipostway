@@ -47,6 +47,12 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:8080,http://127.0.0.1:8080"
     storage_dir: str = "./storage"
+    minio_enabled: bool = True
+    minio_endpoint: str = "minio:9000"
+    minio_access_key: str = "minioadmin"
+    minio_secret_key: str = "minioadmin"
+    minio_bucket: str = "aipostway-reports"
+    minio_secure: bool = False
     rate_limit_rpm: int = 600
     agent_max_steps: int = 8
     upstream_timeout_seconds: int = 120

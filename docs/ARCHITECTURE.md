@@ -59,7 +59,7 @@ flowchart TB
   subgraph Data["数据层"]
     DB[("PostgreSQL 16 + pgvector<br/>或 MySQL 8.0")]
     Redis[("Redis 7<br/>缓存 · 限流 · 刷新令牌 · 任务队列")]
-    Storage[("对象存储 / 本地卷<br/>报告与上传文件")]
+    Storage[("MinIO 对象存储<br/>报告 Markdown · 本地卷回退")]
   end
 
   Providers["外部模型厂商<br/>OpenAI / Anthropic / DeepSeek / 通义 / 智谱 / 自定义 OpenAI 兼容端点"]
@@ -123,6 +123,7 @@ backend/app/
 | ORM/迁移 | SQLAlchemy 2.0 async + Alembic | 2.0 / 1.14 | 一套模型兼容 PostgreSQL / MySQL |
 | Agent | LangChain + LangGraph | langchain 0.3 / langgraph 0.2 | 显式状态机、可持久化检查点、易审计 |
 | 缓存/队列 | Redis | 7.2 | 限流、Key 状态、刷新令牌、轻量任务队列 |
+| 对象存储 | MinIO（`coollabsio/minio` 社区同源构建） | RELEASE.2025-10-15 | Agent 报告 Markdown 归档与 presigned 链接，本地磁盘回退 |
 | 数据库 | PostgreSQL 16 + pgvector（默认）；MySQL 8.0（可选） | — | PG 同时承载关系与向量；MySQL 通过 `DB_DIALECT` 切换 |
 | 向量库 | pgvector（抽象 `VectorStore` 接口） | 0.8 | 后续可无侵入替换 Milvus/Qdrant/pgvector 独立实例 |
 | 异步任务 | 独立 Worker 进程（基于 Redis Stream + Consumer Group） | — | 幂等、ACK、重试、死信队列（DLQ） |
@@ -262,7 +263,7 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 - **认证**：Access Token 15 分钟，Refresh Token 7 天存于 Redis 可撤销；前端令牌存于内存 + HttpOnly Cookie，禁止 localStorage 与 URL 参数。
 - **边界**：所有入参经 Pydantic 校验；文件上传限制类型、大小并做病毒/路径穿越检查；数据库表连接仅允许只读账号且做 SQL 白名单校验，禁止任意 SQL 执行。
 - **SSRF**：厂商 Base URL、MCP Endpoint、数据源 URI 校验协议与内置网段黑名单。
-- **Web**：CORS 显式来源（`CORS_ORIGINS` 环境变量），生产禁用 `*`；安全头（CSP、X-Content-Type-Options、Referrer-Policy、HSTS）；FastAPI 关闭 docs 开关由 `ENV=production` 控制。
+- **Web**：CORS 显式来源（`CORS_ORIGINS` 环境变量），生产禁用 `*`；安全头（CSP、X-Content-Type-Options、Referrer-Policy、HSTS）；FastAPI 关闭 docs 开关由 `ENV=production` 控制；Swagger UI / ReDoc 静态资源本地托管于 `/apidocs`，经 Nginx 转发 `/docs`、`/redoc`、`/openapi.json`，避免外网 CDN 不可用导致空白页。
 
 ---
 

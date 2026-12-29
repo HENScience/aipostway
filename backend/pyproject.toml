@@ -24,6 +24,7 @@ dependencies = [
     "langgraph-sdk==0.1.60",
     "langgraph-prebuilt==0.2.3",
     "orjson==3.10.18",
+    "minio==7.2.15",
 ]
 
 [dependency-groups]

@@ -5,6 +5,45 @@ import { del, get, post } from '../api/client';
 import type { ApiKeyItem } from '../api/types';
 import { Badge, Card, Modal, StateView, formatTime, useToast } from '../components/ui';
 
+const SCOPE_GROUPS = [
+  {
+    title: '模型与网关',
+    items: [
+      { code: 'gateway:call', label: '统一模型调用' },
+      { code: 'model:read', label: '查看模型目录' },
+      { code: 'model:configure', label: '配置厂商与模型' },
+      { code: 'stats:read', label: '查看统计仪表盘' },
+    ],
+  },
+  {
+    title: 'Agent 与审计',
+    items: [
+      { code: 'agent:read', label: '查看 Agent' },
+      { code: 'agent:run', label: '执行 Agent 任务' },
+      { code: 'agent:create', label: '管理 Agent 配置' },
+      { code: 'audit:read', label: '查询调用与任务审计' },
+    ],
+  },
+  {
+    title: '能力与知识库',
+    items: [
+      { code: 'capability:read', label: '查看 MCP / Skill' },
+      { code: 'capability:manage', label: '管理 MCP / Skill' },
+      { code: 'knowledge:read', label: '查看知识库' },
+      { code: 'knowledge:manage', label: '管理知识库' },
+    ],
+  },
+  {
+    title: '系统管理',
+    items: [
+      { code: 'apikey:manage', label: '管理 API Key' },
+      { code: 'admin:manage', label: '用户·角色·组织管理' },
+    ],
+  },
+];
+
+const ALL_SCOPES = SCOPE_GROUPS.flatMap((g) => g.items.map((i) => i.code));
+
 const ENDPOINTS = [
   { method: 'POST', path: '/api/v1/gateway/chat/completions', desc: '统一模型调用（支持流式 SSE）', tag: '模型调用' },
   { method: 'POST', path: '/api/v1/agents/tasks', desc: '创建 Agent 异步任务', tag: 'Agent 运行' },
@@ -31,7 +70,7 @@ export function DeveloperPage() {
   const toast = useToast();
   const keys = useQuery({ queryKey: ['api-keys'], queryFn: () => get<ApiKeyItem[]>('/api/v1/admin/api-keys') });
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', quota_daily: '100000', scopes: 'gateway:call,agent:run' });
+  const [form, setForm] = useState({ name: '', quota_daily: '100000', scopes: ['gateway:call', 'agent:run'] });
   const [rawKey, setRawKey] = useState<string | null>(null);
   const [lang, setLang] = useState<'curl' | 'python' | 'typescript'>('curl');
 
@@ -46,7 +85,7 @@ export function DeveloperPage() {
       const res = await post<ApiKeyItem>('/api/v1/admin/api-keys', {
         name: form.name,
         quota_daily: Number(form.quota_daily),
-        scopes: form.scopes.split(',').map((s) => s.trim()).filter(Boolean),
+        scopes: form.scopes,
         expires_in_days: 90,
       });
       setRawKey(res.raw_key || null);
@@ -180,10 +219,40 @@ console.log(data.choices[0].message.content);`,
       </div>
 
       {open && (
-        <Modal title="创建 API Key" onClose={() => setOpen(false)} footer={<><button className="btn" onClick={() => setOpen(false)}>取消</button><button className="btn primary" onClick={createKey}>创建</button></>}>
+        <Modal title="创建 API Key" onClose={() => setOpen(false)} footer={<><button className="btn" onClick={() => setOpen(false)}>取消</button><button className="btn primary" disabled={!form.scopes.length} onClick={createKey}>创建</button></>}>
           <div className="form-field"><label>名称</label><input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="如 数据分析流水线" /></div>
           <div className="form-field"><label>每日配额 (Token)</label><input className="input" type="number" value={form.quota_daily} onChange={(e) => setForm({ ...form, quota_daily: e.target.value })} /></div>
-          <div className="form-field"><label>授权范围（逗号分隔）</label><input className="input" value={form.scopes} onChange={(e) => setForm({ ...form, scopes: e.target.value })} /></div>
+          <div className="form-field">
+            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span>授权范围（勾选，已选 {form.scopes.length} 项）</span>
+              <span className="inline-controls">
+                <button type="button" className="btn sm ghost" onClick={() => setForm({ ...form, scopes: ALL_SCOPES })}>全选</button>
+                <button type="button" className="btn sm ghost" onClick={() => setForm({ ...form, scopes: [] })}>清空</button>
+              </span>
+            </label>
+            <div className="scope-groups">
+              {SCOPE_GROUPS.map((group) => (
+                <div className="scope-group" key={group.title}>
+                  <div className="scope-group-title">{group.title}</div>
+                  <div className="scope-options">
+                    {group.items.map((item) => (
+                      <label className="scope-option" key={item.code}>
+                        <input type="checkbox" checked={form.scopes.includes(item.code)}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...form.scopes, item.code]
+                              : form.scopes.filter((s) => s !== item.code);
+                            setForm({ ...form, scopes: ALL_SCOPES.filter((s) => next.includes(s)) });
+                          }} />
+                        <span>{item.label}</span>
+                        <code className="mono">{item.code}</code>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </Modal>
       )}
     </>

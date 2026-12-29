@@ -16,6 +16,7 @@ from app.core.database import SessionLocal
 from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.core.redis import STREAM_TASKS, cache
+from app.core.storage import get_report_storage
 from app.gateway.repository import GatewayRepository
 from app.gateway.service import GatewayService
 from app.models import Agent, AgentResource, AgentStep, AgentTask, ModelCatalog
@@ -231,16 +232,17 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             storage = Path(get_settings().storage_dir) / "reports"
             storage.mkdir(parents=True, exist_ok=True)
             doc_path = storage / f"{task.id}.md"
-            doc_path.write_text(
+            doc_text = (
                 f"# {agent.name} 分析报告\n\n"
                 f"- 任务 ID：{task.id}\n- 输入：{task.input_text}\n- 模型：{agent.model_name}\n"
                 f"- 工具调用轮次：{result['rounds']}\n\n"
-                f"## 报告正文\n\n{report}\n",
-                encoding="utf-8",
+                f"## 报告正文\n\n{report}\n"
             )
+            doc_path.write_text(doc_text, encoding="utf-8")
+            minio_path = await get_report_storage().put_report(task.id, doc_text)
             task.status = "succeeded"
             task.output_text = report
-            task.output_doc_path = str(doc_path)
+            task.output_doc_path = minio_path or str(doc_path)
             task.tokens = int(result["tokens"])
             task.latency_ms = int((time.perf_counter() - started) * 1000)
             await db.commit()

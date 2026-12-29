@@ -4,8 +4,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,10 +77,15 @@ def create_app() -> FastAPI:
         description="企业 AI 大模型网关与 Agent 平台",
         version="1.0.0",
         lifespan=lifespan,
-        docs_url=None if s.env == "production" else "/docs",
-        redoc_url=None if s.env == "production" else "/redoc",
+        docs_url=None,
+        redoc_url=None,
         openapi_url=None if s.env == "production" else "/openapi.json",
-        swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True},
+    )
+    # 自托管 Swagger UI / ReDoc 静态资源，避免外网 CDN 不可达导致文档页空白
+    app.mount(
+        "/apidocs",
+        StaticFiles(directory=str(Path(__file__).parent / "static" / "apidocs")),
+        name="apidocs",
     )
     app.add_middleware(
         CORSMiddleware,
@@ -97,6 +104,31 @@ def create_app() -> FastAPI:
     async def ready(db: AsyncSession = Depends(get_db)):
         await db.execute(select(1))
         return {"status": "ready", "db": s.db_dialect, "redis": "memory" if s.redis_memory else "external"}
+
+    @app.get("/docs", include_in_schema=False)
+    async def swagger_docs():
+        if s.env == "production":
+            raise HTTPException(status_code=404, detail="Not Found")
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title=f"{s.app_name} API - Swagger UI",
+            swagger_js_url="/apidocs/swagger-ui-bundle.js",
+            swagger_css_url="/apidocs/swagger-ui.css",
+            swagger_favicon_url="",
+            swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True},
+        )
+
+    @app.get("/redoc", include_in_schema=False)
+    async def redoc_docs():
+        if s.env == "production":
+            raise HTTPException(status_code=404, detail="Not Found")
+        return get_redoc_html(
+            openapi_url="/openapi.json",
+            title=f"{s.app_name} API - ReDoc",
+            redoc_js_url="/apidocs/redoc.standalone.js",
+            redoc_favicon_url="",
+            with_google_fonts=False,
+        )
 
     for r in (
         auth_router, admin_router, models_router, gateway_router,

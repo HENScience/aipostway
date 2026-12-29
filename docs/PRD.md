@@ -77,7 +77,7 @@ Agents 模块内二级路由：
 - **卡片列表**：`/agents` 右侧以卡片展示全部 Agent（通用/自定义），显示类型、描述、绑定模型、工具数、历史任务数；支持按类型筛选与创建 Agent；点击卡片进入对话，卡片底部可直达「设置」。
 - **对话输入**：一句话问题或目标描述（如"分析上季度销售数据并给出增长建议报告"），Enter 发送、Shift+Enter 换行，支持同一 Agent 多轮提问。
 - **流式执行轨迹**：参照 Claude Code / WorkBuddy 风格，任务创建后订阅 SSE `GET /api/v1/agents/tasks/{task_id}/stream`，以终端式紧凑时间线实时追加模型自主产生的 `Thinking` 与真实工具调用行（阶段标题直接显示工具名，如 `calculator` / `analyze_text` / `read_file`，无固定阶段与固定步数）；执行中自动展开当前步骤并带呼吸脉冲，完成后自动收起，点击任意步骤可折叠/展开明细，明细包含**推理内容（Thinking）**、**工具调用与入参（Tool call）**与**深色终端块的真实工具输出（Tool result）**，并展示 Token 与耗时。最终答复以无框 Markdown 正文呈现（标题/列表/表格/代码），支持下载 `.md`。
-- **产物**：任务完成后展示结构化 Markdown 报告，支持在线查看与下载；结果文档归档至该 Agent 的任务审计。
+- **产物**：任务完成后展示结构化 Markdown 报告，自动在对话框右侧打开报告预览（支持在线预览与下载 `.md`）；报告文件归档到 MinIO 对象存储（`aipostway-reports` 桶），MinIO 不可用时回退本地磁盘，并在审计中标注存储来源。
 - **验收**：一次输入由模型自主决定工具调用轮次，推理与真实工具调用步骤逐步流式出现且可折叠展开明细，产出可下载报告文档。
 
 ### 3.5 Agent 设置
@@ -103,8 +103,8 @@ Agents 模块内二级路由：
 
 ### 3.9 API 与 CLI
 
-- **OpenAPI 文档**：自动生成的 Swagger UI / ReDoc，提供模型调用、Agent 任务创建与查询、审计查询等标准 REST 端点。
-- **调用凭证**：创建/吊销 API Key（仅显示一次明文，库内仅存哈希），配置范围、配额、过期时间、所属应用。
+- **OpenAPI 文档**：自动生成的 Swagger UI / ReDoc，静态资源本地托管（不依赖外网 CDN），经 Nginx 从 `/docs`、`/redoc`、`/openapi.json` 直达后端，不跳转登录页；提供模型调用、Agent 任务创建与查询、审计查询等标准 REST 端点。
+- **调用凭证**：创建/吊销 API Key（仅显示一次明文，库内仅存哈希），授权范围按权限分组勾选（服务端校验白名单）、配置配额与过期时间。
 - **CLI**：`cli/aipostway.py` 命令行工具，支持 `login / models / chat / agent / task / audit`；Base URL 与凭证来自环境变量或 `~/.aipostway/config.json`。
 - **代码示例**：页面提供 curl / Python / TypeScript / CLI 片段，可一键复制。
 - **验收**：使用 CLI 或 curl 携带 API Key 能完成模型调用与 Agent 任务创建，并能在审计中查到记录。

@@ -3,7 +3,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
+
+API_KEY_SCOPES = frozenset({
+    "gateway:call", "agent:read", "agent:run", "agent:create",
+    "audit:read", "stats:read", "model:read", "model:configure",
+    "capability:read", "capability:manage", "knowledge:read", "knowledge:manage",
+    "apikey:manage", "admin:manage",
+})
 
 
 class OrgCreate(BaseModel):
@@ -69,6 +76,14 @@ class ApiKeyCreate(BaseModel):
     scopes: list[str] = Field(default_factory=lambda: ["gateway:call", "agent:run"])
     quota_daily: int = Field(default=100_000, ge=1000)
     expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+
+    @field_validator("scopes")
+    @classmethod
+    def _validate_scopes(cls, v: list[str]) -> list[str]:
+        unknown = sorted(set(v) - API_KEY_SCOPES)
+        if unknown:
+            raise ValueError(f"未知授权范围：{', '.join(unknown)}")
+        return sorted(set(v))
 
 
 class ApiKeyOut(BaseModel):

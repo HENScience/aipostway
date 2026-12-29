@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.audit.repository import AuditRepository
+from app.core.config import get_settings
 from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
+from app.core.storage import MINIO_PREFIX, get_report_storage
 from app.shared.deps import Principal
 
 logger = get_logger("aipostway.audit")
@@ -79,7 +81,17 @@ class AuditService:
         task = await self.repo.get_task(task_id)
         if not task or not task.output_doc_path:
             raise NotFoundError("结果文档不存在")
-        path = Path(task.output_doc_path)
+        stored = task.output_doc_path
+        if stored.startswith(MINIO_PREFIX):
+            content = await get_report_storage().get_report(stored)
+            if content is not None:
+                return f"{task_id}.md", content
+            # MinIO 不可用时回退本地副本
+            fallback = Path(get_settings().storage_dir) / "reports" / f"{task_id}.md"
+            if fallback.exists():
+                return fallback.name, fallback.read_text(encoding="utf-8")
+            raise NotFoundError("MinIO 中的结果文档不可用")
+        path = Path(stored)
         if not path.exists():
             raise NotFoundError("结果文档文件缺失")
         return path.name, path.read_text(encoding="utf-8")
@@ -96,5 +108,6 @@ class AuditService:
             "tokens": t.tokens,
             "latency_ms": t.latency_ms,
             "error_message": t.error_message,
+            "report_storage": "minio" if (t.output_doc_path or "").startswith(MINIO_PREFIX) else "local",
             "created_at": t.created_at.isoformat(),
         }
