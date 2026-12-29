@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AgentStep, AgentTask
+from app.models import Agent, AgentStep, AgentTask
 
 
 class AuditRepository:
@@ -84,6 +84,14 @@ class AuditRepository:
             .offset((page - 1) * page_size)
         )
         return list((await self.db.execute(stmt)).scalars().all()), total
+
+    async def get_agent_names(self, agent_ids: set[str]) -> dict[str, str]:
+        if not agent_ids:
+            return {}
+        rows = (
+            await self.db.execute(select(Agent.id, Agent.name).where(Agent.id.in_(agent_ids)))
+        ).all()
+        return {str(aid): str(name) for aid, name in rows}
 
     async def get_task(self, task_id: str) -> AgentTask | None:
         return await self.db.get(AgentTask, task_id)

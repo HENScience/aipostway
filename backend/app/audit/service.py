@@ -61,7 +61,8 @@ class AuditService:
             created_to=_parse_time(created_to, end_of_day=True),
             keyword=(keyword or "").strip() or None,
         )
-        return [self._serialize(t) for t in tasks]
+        names = await self.repo.get_agent_names({t.agent_id for t in tasks})
+        return [self._serialize(t, names.get(t.agent_id, "")) for t in tasks]
 
     async def list_tasks_paged(
         self,
@@ -86,8 +87,9 @@ class AuditService:
             created_to=_parse_time(created_to, end_of_day=True),
             keyword=(keyword or "").strip() or None,
         )
+        names = await self.repo.get_agent_names({t.agent_id for t in items})
         return {
-            "items": [self._serialize(t) for t in items],
+            "items": [self._serialize(t, names.get(t.agent_id, "")) for t in items],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -99,7 +101,8 @@ class AuditService:
         task = await self.repo.get_task(task_id)
         if not task:
             raise NotFoundError("任务不存在")
-        data = self._serialize(task)
+        names = await self.repo.get_agent_names({task.agent_id})
+        data = self._serialize(task, names.get(task.agent_id, ""))
         data["steps"] = [
             {
                 "id": s.id, "step_no": s.step_no, "phase": s.phase,
@@ -151,10 +154,11 @@ class AuditService:
             logger.warning("report_cleanup_failed", extra={"event": "report_cleanup_failed", "task_id": task_id, "error": str(exc)})
 
     @staticmethod
-    def _serialize(t) -> dict:
+    def _serialize(t, agent_name: str = "") -> dict:
         return {
             "id": t.id,
             "agent_id": t.agent_id,
+            "agent_name": agent_name or "",
             "session_id": t.session_id,
             "status": t.status,
             "input_text": t.input_text,
