@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class AgentCreate(BaseModel):
+    type: str = Field(pattern="^(general|custom)$")
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=2000)
+    model_name: str = Field(default="mock-chat", min_length=1, max_length=128)
+    system_prompt: str = Field(default="", max_length=8000)
+    tool_refs: list[str] = Field(default_factory=list)
+    config_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentResourceCreate(BaseModel):
+    resource_type: str = Field(pattern="^(file|db)$")
+    name: str = Field(min_length=1, max_length=128)
+    uri: str = Field(default="", max_length=512)
+    meta_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentOut(BaseModel):
+    id: str
+    type: str
+    name: str
+    description: str
+    model_name: str
+    system_prompt: str
+    tool_refs: list[str]
+    config_json: dict[str, Any]
+    status: str
+
+
+class TaskCreate(BaseModel):
+    agent_id: str
+    input_text: str = Field(min_length=1, max_length=8000)
+
+
+class StepOut(BaseModel):
+    id: str
+    step_no: int
+    phase: str
+    thought: str
+    action: str
+    observation: str
+    tokens: int
+    latency_ms: int
+
+
+class TaskOut(BaseModel):
+    id: str
+    agent_id: str
+    agent_name: str
+    status: str
+    input_text: str
+    output_text: str | None
+    tokens: int
+    latency_ms: int
+    error_message: str | None
+    created_at: str

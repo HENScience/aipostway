@@ -1,0 +1,312 @@
+# AIPostway 产品技术架构文档
+
+> 文档版本：v1.0（基线）｜更新日期：2026-12-29
+> 本文是 AIPostway 的技术约束基线，后续所有研发、评审与变更须以本文为准；任何偏离必须通过 ADR（架构决策记录）评审后修订本文，禁止代码层面 silently 偏移。
+
+---
+
+## 1. 项目定位与边界
+
+AIPostway 是面向**企业内部**的统一 AI 大模型网关与应用平台。企业只需在平台上配置模型厂商信息（Base URL、API Key 等），即可统一获得：
+
+- 多厂商模型的统一接入、路由、计量与审计；
+- 通用 Agent 与用户自定义 Agent 的任务编排、工具调用与报告产出；
+- MCP / Skill 能力扩展；
+- 企业知识库（页面先行，检索与向量化后续实现）；
+- 面向开发者的 REST API 与 CLI；
+- 用户、角色、组织三级权限与资源授权。
+
+**明确边界（v1.0）**：
+
+| 范围内 | 范围外 |
+| --- | --- |
+| 企业内部单租户部署，多组织/多部门逻辑隔离 | 面向公网的 SaaS 多租户计费平台 |
+| 模型网关代理 + Agent 编排 + 审计 + 权限 | 自研模型训练/微调 |
+| 知识库页面与管理 API 骨架 | 完整 RAG 检索、实体/事件抽取流水线（后续里程碑） |
+| PostgreSQL(pgvector) 向量存储 | 直接绑定商业向量数据库 SDK（通过抽象层后续替换） |
+
+---
+
+## 2. 总体架构
+
+```mermaid
+flowchart TB
+  subgraph Clients["接入层"]
+    Web["React + TS 管理台"]
+    CLI["AIPostway CLI"]
+    SDK["企业业务系统 (OpenAPI)"]
+  end
+
+  subgraph Edge["网关层"]
+    Nginx["Nginx / Ingress<br/>TLS · 限流 · 静态资源"]
+  end
+
+  subgraph API["应用服务层 · FastAPI (ASGI)"]
+    Auth["认证与授权<br/>JWT + Refresh + RBAC + Org"]
+    Router["API Router<br/>请求校验 · 请求ID · 限流"]
+    Gateway["模型网关<br/>Provider Adapter · Key Pool · 熔断 · 计量"]
+    Agent["Agent 引擎<br/>LangGraph · LangChain · Tool/MCP/Skill"]
+    Audit["审计与统计<br/>任务轨迹 · Token 账单 · 报告产物"]
+    KB["企业知识库<br/>v1: 页面与元数据管理"]
+    Admin["配置管理<br/>厂商/模型/用户/组织/角色"]
+  end
+
+  subgraph Async["异步层"]
+    Worker["任务 Worker (独立进程)<br/>Agent 长任务 · 报告生成 · 文档解析"]
+    Scheduler["定时任务<br/>Key 探活 · 模型列表同步 · 指标聚合"]
+  end
+
+  subgraph Data["数据层"]
+    DB[("PostgreSQL 16 + pgvector<br/>或 MySQL 8.0")]
+    Redis[("Redis 7<br/>缓存 · 限流 · 刷新令牌 · 任务队列")]
+    Storage[("对象存储 / 本地卷<br/>报告与上传文件")]
+  end
+
+  Providers["外部模型厂商<br/>OpenAI / Anthropic / DeepSeek / 通义 / 智谱 / 自定义 OpenAI 兼容端点"]
+  MCPServers["外部 MCP Server / Skill 包"]
+
+  Web --> Nginx
+  CLI --> Nginx
+  SDK --> Nginx
+  Nginx --> Router
+  Router --> Auth
+  Router --> Gateway
+  Router --> Agent
+  Router --> Audit
+  Router --> KB
+  Router --> Admin
+  Gateway --> Providers
+  Agent --> Gateway
+  Agent --> MCPServers
+  Agent -->|入队| Redis
+  Worker -->|消费| Redis
+  Worker --> Agent
+  Worker --> DB
+  Worker --> Storage
+  Scheduler -->|同步模型列表 / 探活| Gateway
+  API --> DB
+  API --> Redis
+```
+
+### 2.1 分层原则（不可偏移）
+
+采用 **按功能组织 + 三层架构**：
+
+```
+backend/app/
+├── <feature>/                 # features: auth, models, gateway, agents, audit,
+│   ├── router.py              #   mcp, skills, knowledge, stats, admin
+│   ├── schemas.py             # 请求/响应 DTO，Pydantic v2 边界校验
+│   ├── service.py             # 业务逻辑编排，禁止依赖 HTTP 请求/响应对象
+│   └── repository.py          # 数据访问与外部调用，禁止 N+1 查询
+├── core/                      # config, errors, logging, security, database, redis, middleware
+├── shared/                    # 通用 DTO、分页、时间、常量
+└── main.py                    # FastAPI 装配、 lifespan、优雅停机
+```
+
+- **控制器（router）**：只做鉴权依赖、请求解析、调用 service、响应格式化，不含业务规则。
+- **服务层（service）**：承载全部业务规则，多步写入必须在同一事务内；通过依赖注入获取仓储。
+- **仓储层（repository）**：只负责 SQL / Redis / 外部客户端访问，批量查询优先。
+- **跨模块调用**：只允许 service → service，禁止 router → router 或 repository → service。
+
+---
+
+## 3. 技术栈与版本基线
+
+| 层 | 选型 | 版本基线 | 理由 |
+| --- | --- | --- | --- |
+| 前端 | React + TypeScript + Vite + React Router + TanStack Query | React 18 / TS 5.8 / Vite 6 | 类型安全、生态成熟，适配后续复杂工作台；视觉令牌直接导出自 Ardot 产品图 |
+| UI | Tailwind CSS + Lucide Icons + 自研设计系统令牌 | Tailwind 4 | 与 Ardot 设计稿令牌一一映射，避免样式漂移 |
+| 后端 | Python + FastAPI + Uvicorn | Python 3.12 / FastAPI 0.115 | 原生异步 ASGI，支撑高并发流式代理 |
+| 包管理 | uv + `pyproject.toml` + `uv.lock` | uv 0.14 | 依赖锁定、毫秒级解析，Docker 构建与本地环境完全一致 |
+| 校验 | Pydantic v2 | 2.10 | 边界强校验，自动生成 OpenAPI |
+| ORM/迁移 | SQLAlchemy 2.0 async + Alembic | 2.0 / 1.14 | 一套模型兼容 PostgreSQL / MySQL |
+| Agent | LangChain + LangGraph | langchain 0.3 / langgraph 0.2 | 显式状态机、可持久化检查点、易审计 |
+| 缓存/队列 | Redis | 7.2 | 限流、Key 状态、刷新令牌、轻量任务队列 |
+| 数据库 | PostgreSQL 16 + pgvector（默认）；MySQL 8.0（可选） | — | PG 同时承载关系与向量；MySQL 通过 `DB_DIALECT` 切换 |
+| 向量库 | pgvector（抽象 `VectorStore` 接口） | 0.8 | 后续可无侵入替换 Milvus/Qdrant/pgvector 独立实例 |
+| 异步任务 | 独立 Worker 进程（基于 Redis Stream + Consumer Group） | — | 幂等、ACK、重试、死信队列（DLQ） |
+| 认证 | JWT 短时效 Access Token + 服务端 Refresh Token | PyJWT 2.9 | 无状态访问 + 可撤销刷新，令牌不落 localStorage |
+| 部署 | Docker Compose（Windows 通过 WSL2） | Compose v2 | 一键启动，环境一致 |
+
+---
+
+## 4. 核心子系统架构
+
+### 4.1 模型配置与网关（Models & Gateway）
+
+**厂商抽象**：所有厂商统一归一化为 OpenAI 兼容协议（`POST {base_url}/chat/completions`、`GET {base_url}/models`），非兼容厂商通过 Provider Adapter 转换请求/响应。
+
+**多 API Key 池**：
+
+- 每个厂商可配置多个 Key，每个 Key 独立记录 `status(active|cooling|disabled)`、`fail_count`、`last_error`、`last_used_at`、`quota_remaining`；
+- 选择策略：加权轮询 → 健康度过滤 → 冷却跳过 → 全部不可用时返回 503；
+- 失败处理：连接失败 / 429 / 5xx 自动切换下一个 Key（最多重试 2 次，仅幂等请求）；401 / 403 将该 Key 置为 `disabled` 并告警；429 进入指数退避冷却；
+- 定时探活与模型列表自动拉取：`GET /models` 成功即同步 `model_catalog`，支持人工修改模型别名、上下文长度、单价、启停状态。
+
+**统一请求链路**：
+
+```
+鉴权/权限 → 参数校验 → 租户/应用限流(Redis) → 模型授权校验 → Key 选择
+→ 上游调用(流式 SSE 透传) → Token 计量(usage) → 写入调用日志/审计 → 返回
+```
+
+**计量口径**：`prompt_tokens + completion_tokens + total_tokens`；上游未返回 usage 时按字符数估算并标记 `estimated=true`。单价由模型配置 `input_price_per_1k` / `output_price_per_1k` 计算成本，统一使用 ¥（CNY）。
+
+### 4.2 Agent 引擎（Agents）
+
+**LangGraph 状态机**：
+
+```mermaid
+stateDiagram-v2
+  [*] --> Plan: 接收任务
+  Plan --> ToolCall: 生成执行计划/思考
+  ToolCall --> Observe: 调用工具/MCP/Skill/模型
+  Observe --> Reflect: 汇总观察结果
+  Reflect --> ToolCall: 需要继续迭代(≤max_steps)
+  Reflect --> Report: 生成报告产物
+  Report --> Done: 落盘 + 写审计
+  ToolCall --> Failed: 超时/异常
+  Observe --> Failed: 工具错误不可恢复
+  Failed --> [*]
+  Done --> [*]
+```
+
+- **通用 Agent**：自主分析用户输入 → 生成解决方案 → 多轮工具与思考（Web 检索、代码执行、模型调用、MCP 工具）→ 输出结构化报告（Markdown/HTML/PDF）。
+- **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
+- **状态持久化**：LangGraph Checkpointer 写入数据库，支持断点续跑与全过程回放；每一步的 `thought / action / observation / tokens / latency` 写入 `agent_step` 表供审计。
+- **长任务执行**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端轮询 `GET /api/v1/audit/tasks/{id}` 获取步骤轨迹与终态（后续可演进为 SSE）。
+
+### 4.3 MCP 与 Skill 能力
+
+- **MCP**：登记 MCP Server 连接（stdio / streamable HTTP），拉取 `tools/list`，按工具粒度授权给 Agent；调用经统一 Tool Invoker，记录入参、出参、耗时与错误。
+- **Skill**：Skill 为可复用能力包（提示词模板 + 脚本 + 依赖声明），上传后登记版本、参数 schema 与授权范围；Agent 在规划阶段按描述匹配并在沙箱调用。
+- 两者共用 `tool_registry` 统一抽象，Agent 不感知底层差异。
+
+### 4.4 企业知识库（Knowledge，v1.0 仅页面与元数据）
+
+v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、页面骨架（明确标注"解析/抽取/向量化即将上线"）。
+后续流水线契约（预留接口，不在本期实现）：
+
+```
+上传文件 → 解析(文本/PDF/表格) → 分块 → 关键词/实体/事件抽取
+→ Embedding(调用已配置模型) → 写入 VectorStore(pgvector) → Agent 检索挂载
+```
+
+`VectorStore` 接口定义于 `backend/app/knowledge/vector_store.py`，后续替换专业向量库只需新增实现并切换配置，不改业务代码。
+
+### 4.5 审计、统计与可观测
+
+- **请求级**：`request_id` 贯穿网关与 Agent 全链路，结构化 JSON 日志（不含密钥、令牌、隐私正文）；
+- **调用日志**：`gateway_call_log` 记录模型、应用、用户、Token、耗时、状态、上游错误码，仪表盘按时间窗口聚合；
+- **任务审计**：`agent_task` + `agent_step` 保存完整执行轨迹与结果文档引用，支持回放与下载；
+- **指标**：活跃用户/应用数、请求量、成功率、P95 延迟、Token 消耗与成本趋势、模型/厂商分布、Agent 任务成功率。
+
+### 4.6 认证、授权与组织模型
+
+- **身份**：`User` 属于 `Organization`（可多组织成员），通过 `Membership` 关联 `Role`；
+- **RBAC**：内置角色 `super_admin / org_admin / developer / analyst / viewer`，支持自定义角色与细粒度权限点 `resource:action`（如 `agent:run`、`model:configure`、`knowledge:manage`）；
+- **资源授权**：Agent、知识库、MCP Server、Skill、应用 API Key 均支持按组织/角色/用户授予 `use / edit / admin`；
+- **API Key（出站调用凭证）**：企业系统通过 `X-API-Key` 调用网关与 Agent，Key 仅以哈希存库、支持范围与配额限制、可随时吊销。
+
+---
+
+## 5. 数据模型（核心表）
+
+> 统一字段：`id (UUID)`、`created_at`、`updated_at`、`created_by`、`is_deleted`（软删除）；所有业务表带 `org_id` 做逻辑隔离。
+
+| 表 | 关键字段 | 说明 |
+| --- | --- | --- |
+| `organizations` | name, code, status | 组织/部门 |
+| `users` | email, password_hash, status, mfa_enabled | 用户 |
+| `memberships` | user_id, org_id, role_id | 用户-组织-角色 |
+| `roles` / `permissions` | code, name / resource, action | RBAC |
+| `resource_grants` | resource_type, resource_id, principal_type, principal_id, level | 资源级授权 |
+| `api_keys` | name, key_hash, prefix, scopes, quota, expires_at | 面向调用方的 API Key |
+| `providers` | name, base_url, protocol, status, config_json | 模型厂商 |
+| `provider_keys` | provider_id, encrypted_key, status, fail_count, cooling_until | 厂商多 Key 池 |
+| `model_catalog` | provider_id, model_name, display_name, context_length, input_price, output_price, enabled | 模型目录 |
+| `apps` | name, org_id, rate_limit_rpm, token_quota | 调用方应用 |
+| `gateway_call_log` | request_id, org_id, app_id, user_id, model_id, prompt_tokens, completion_tokens, cost, latency_ms, status, error_code | 计量与审计 |
+| `agents` | type(general/custom), name, description, model_id, system_prompt, config_json, status | Agent 定义 |
+| `agent_resources` | agent_id, resource_type(file/db), uri, meta_json | 自定义 Agent 数据/库表 |
+| `agent_tasks` | agent_id, status, input_json, output_doc_path, tokens, latency_ms, error | 任务 |
+| `agent_steps` | task_id, step_no, thought, action, observation, tokens, latency_ms | 执行轨迹 |
+| `mcp_servers` | name, transport, endpoint, status, tools_json | MCP Server |
+| `skills` | name, version, description, package_path, schema_json | Skill |
+| `knowledge_bases` | name, description, embedding_model_id, status | 知识库 |
+| `knowledge_documents` | kb_id, file_name, file_path, parse_status, chunk_count | 文档（v1 元数据） |
+| `kb_chunks` | kb_id, doc_id, content, embedding(vector), keywords, entities, events | 预留向量表（PG 启用 pgvector） |
+
+**数据库兼容约束**：SQL 不依赖 PostgreSQL 专有语法；pgvector 列仅在 `DB_DIALECT=postgresql` 时由独立迁移启用，MySQL 环境跳过向量相关迁移；业务代码通过仓储接口隔离差异。
+
+---
+
+## 6. 高并发与可靠性设计
+
+1. **全异步 I/O**：FastAPI 异步端点 + `httpx.AsyncClient` 连接池（按厂商配置 max_connections、keepalive），禁止在事件循环中执行阻塞调用；CPU 密集任务与 LangGraph 长任务下沉到 Worker。
+2. **限流与背压**：Redis 滑动窗口实现「应用级 RPM / 组织级 TPM / 模型级并发」三层限流；超限快速返回 429，不排队拖垮上游。
+3. **连接池与会话**：SQLAlchemy async pool（pool_size=20, max_overflow=30），请求内单 Session；批量统计使用聚合 SQL，严禁 N+1。
+4. **缓存策略**：模型目录、厂商 Key 状态、权限快照缓存于 Redis，**一律设置 TTL（60–300s）并在写后主动失效**。
+5. **任务幂等**：Worker 消费以 `task_id` 幂等键去重；失败按指数退避重试最多 3 次，超限进入死信队列 `aipostway:dlq` 并告警。
+6. **流式转发**：SSE 逐块透传并实时累加 token 统计，连接断开时取消上游请求并落盘已消耗计量。
+7. **可用性**：`/health`（存活）、`/ready`（DB/Redis 就绪）探针；Uvicorn 与 Worker 均实现 SIGTERM 优雅停机，等待在途请求与任务结算。
+
+---
+
+## 7. 安全与合规
+
+- **密钥管理**：厂商 API Key 使用 `AIPOSTWAY_SECRET_KEY`（Fernet）加密落库，解密仅发生在网关调用内存；日志、错误响应、审计轨迹中**绝不出现密钥/令牌/请求正文敏感字段**。
+- **认证**：Access Token 15 分钟，Refresh Token 7 天存于 Redis 可撤销；前端令牌存于内存 + HttpOnly Cookie，禁止 localStorage 与 URL 参数。
+- **边界**：所有入参经 Pydantic 校验；文件上传限制类型、大小并做病毒/路径穿越检查；数据库表连接仅允许只读账号且做 SQL 白名单校验，禁止任意 SQL 执行。
+- **SSRF**：厂商 Base URL、MCP Endpoint、数据源 URI 校验协议与内置网段黑名单。
+- **Web**：CORS 显式来源（`CORS_ORIGINS` 环境变量），生产禁用 `*`；安全头（CSP、X-Content-Type-Options、Referrer-Policy、HSTS）；FastAPI 关闭 docs 开关由 `ENV=production` 控制。
+
+---
+
+## 8. 部署方案（Docker Compose / WSL）
+
+服务清单：
+
+| 服务 | 镜像/构建 | 端口 | 说明 |
+| --- | --- | --- | --- |
+| `web` | 构建 `frontend/` + Nginx | 8080 | 静态资源与 API 反向代理 |
+| `api` | 构建 `backend/` | 8000 | FastAPI 多 worker（默认 4） |
+| `worker` | 同后端镜像，不同启动命令 | — | Agent 长任务与定时任务 |
+| `postgres` | `pgvector/pgvector:pg16` | 5432 | 默认数据库 + 向量 |
+| `mysql`（可选 profile） | `mysql:8.0` | 3306 | `DB_DIALECT=mysql` 时启用 |
+| `redis` | `redis:7.2-alpine` | 6379 | 缓存/限流/队列 |
+
+Windows 环境：**使用 WSL2 运行 Docker Compose**，在 WSL 发行版中 clone 项目并执行 `docker compose up -d --build`；不要把项目放在 `/mnt/c` 下（文件 IO 性能与文件监听问题），建议放在 WSL  home 目录；通过 `http://localhost:8080` 访问。
+
+环境变量集中在根目录 `.env.example`（仅占位值），真实 `.env` 必须加入 `.gitignore` 且不提交。
+
+---
+
+## 9. 架构约束与演进防线（防偏移清单）
+
+以下为**硬性约束**，PR / 代码评审逐项核对：
+
+1. 不新增未在本架构中声明的中间件框架或 ORM；新增第三方依赖须先更新本文件与 `backend/pyproject.toml`，并执行 `uv lock` 更新 `backend/uv.lock` 后说明理由。
+2. 控制器不得写业务逻辑；服务层不得导入 `fastapi.Request/Response`；仓储层不得依赖服务层。
+3. 所有配置来自环境变量并在启动时集中校验、快速失败；禁止硬编码 URL、密钥、默认值外的连接串。
+4. 数据库结构变更只能经 Alembic 迁移，禁止运行时自动建表（测试环境除外）。
+5. 新增缓存必须设置 TTL 并实现写后失效；新增后台任务必须幂等 + 重试 + DLQ。
+6. 向量存储仅通过 `VectorStore` 抽象访问，禁止业务代码直连 pgvector SQL；后续替换专业向量库不改上层。
+7. 模型调用统一经 `GatewayService`，禁止 Agent / 知识库直接持有厂商 API Key 或直连外部模型端点。
+8. 所有新端点必须继承统一鉴权、请求 ID、结构化错误与审计规范；前端必须处理 loading / 4xx / 5xx / 离线态。
+9. 知识库 v1.0 仅交付页面与元数据管理，不得提前引入重型离线解析/向量化依赖影响交付节奏。
+10. 本文件与 `docs/PRD.md`、`design/` 产品图三者保持一致；变更需同步更新三处。
+
+---
+
+## 10. 里程碑
+
+| 阶段 | 交付内容 | 验收 |
+| --- | --- | --- |
+| M0 基线 | 架构文档、功能说明、Ardot 产品图 | 三份基线评审通过 |
+| M1 平台骨架 | Docker Compose、认证/RBAC/组织、基础设施、前端布局与仪表盘 | 一键启动、健康检查通过、登录可用 |
+| M2 模型网关 | 厂商/多 Key/模型同步/代理/计量/统计 | 配置厂商后可在网关页完成一次真实模型调用并产生统计 |
+| M3 Agent 与审计 | 通用 Agent、自定义 Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、步骤可回放、报告可下载 |
+| M4 开放能力 | REST API、CLI、OpenAPI 文档、API Key 授权 | 外部脚本可通过 API Key 调用模型与 Agent |
+| M5 知识库深化 | 解析、关键词/实体/事件抽取、Embedding、pgvector 检索、Agent 挂载 | 检索召回可用，Agent 可引用知识库 |

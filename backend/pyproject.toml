@@ -1,0 +1,41 @@
+[project]
+name = "aipostway-backend"
+version = "1.0.0"
+description = "AIPostway 企业 AI 大模型网关与 Agent 平台后端"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi==0.115.12",
+    "uvicorn[standard]==0.34.2",
+    "pydantic[email]==2.11.5",
+    "pydantic-settings==2.9.1",
+    "sqlalchemy[asyncio]==2.0.41",
+    "alembic==1.16.1",
+    "asyncpg==0.30.0",
+    "aiomysql==0.2.0",
+    "aiosqlite==0.21.0",
+    "redis==6.2.0",
+    "httpx==0.28.1",
+    "pyjwt==2.10.1",
+    "cryptography==45.0.4",
+    "python-multipart==0.0.20",
+    "langchain-core==0.3.60",
+    "langgraph==0.4.8",
+    "langgraph-checkpoint==2.0.26",
+    "langgraph-sdk==0.1.60",
+    "langgraph-prebuilt==0.2.3",
+    "orjson==3.10.18",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.25,<2",
+    "ruff>=0.11,<1",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"

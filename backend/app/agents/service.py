@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from pathlib import Path
+
+from app.agents.graph import build_agent_graph
+from app.agents.repository import AgentsRepository
+from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.core.errors import ForbiddenError, NotFoundError
+from app.core.logging import get_logger
+from app.core.redis import STREAM_TASKS, cache
+from app.gateway.repository import GatewayRepository
+from app.gateway.service import GatewayService
+from app.models import Agent, AgentResource, AgentStep, AgentTask
+from app.models_config.repository import ModelsRepository
+from app.shared.deps import Principal
+
+logger = get_logger("aipostway.agents")
+
+
+class AgentsService:
+    def __init__(self, repo: AgentsRepository) -> None:
+        self.repo = repo
+
+    def _check(self, principal: Principal, perm: str) -> None:
+        if not principal.has(perm):
+            raise ForbiddenError()
+
+    async def create_agent(self, body, principal: Principal) -> Agent:
+        self._check(principal, "agent:create")
+        if body.type == "general" and not principal.is_super_admin:
+            self._check(principal, "admin:manage")
+        agent = Agent(
+            org_id=principal.org_id,
+            type=body.type,
+            name=body.name,
+            description=body.description,
+            model_name=body.model_name,
+            system_prompt=body.system_prompt,
+            tool_refs=body.tool_refs,
+            config_json=body.config_json,
+        )
+        await self.repo.save(agent)
+        return agent
+
+    async def list_agents(self, principal: Principal, agent_type: str | None = None) -> list[Agent]:
+        self._check(principal, "agent:read")
+        return await self.repo.list_agents(
+            None if principal.is_super_admin else principal.org_id, agent_type
+        )
+
+    async def add_resource(self, agent_id: str, body, principal: Principal) -> AgentResource:
+        self._check(principal, "agent:create")
+        if not await self.repo.get_agent(agent_id):
+            raise NotFoundError("Agent 不存在")
+        res = AgentResource(
+            agent_id=agent_id,
+            resource_type=body.resource_type,
+            name=body.name,
+            uri=body.uri,
+            meta_json=body.meta_json,
+        )
+        await self.repo.save(res)
+        return res
+
+    async def list_resources(self, agent_id: str, principal: Principal) -> list[AgentResource]:
+        self._check(principal, "agent:read")
+        return await self.repo.get_resources(agent_id)
+
+    async def create_task(self, agent_id: str, input_text: str, principal: Principal) -> AgentTask:
+        self._check(principal, "agent:run")
+        agent = await self.repo.get_agent(agent_id)
+        if not agent or agent.status != "active":
+            raise NotFoundError("Agent 不存在或未启用")
+        if not principal.is_super_admin and agent.org_id != principal.org_id:
+            raise ForbiddenError("无权访问其他组织的 Agent")
+        task = AgentTask(
+            org_id=principal.org_id,
+            agent_id=agent_id,
+            status="queued",
+            input_text=input_text,
+            created_by=principal.user_id,
+        )
+        await self.repo.save(task)
+        payload = {"task_id": task.id, "org_id": principal.org_id}
+        await cache.publish(STREAM_TASKS, payload)
+        if get_settings().redis_memory:
+            asyncio.create_task(execute_agent_task(task.id, principal))
+        return task
+
+
+async def execute_agent_task(task_id: str, principal: Principal | None = None) -> None:
+    """幂等执行 Agent 任务：独立会话、逐步落盘、报告归档、失败记审计。"""
+    lock = await cache.setnx(f"aipostway:task_lock:{task_id}", "1", ttl=3600)
+    if not lock:
+        return
+    started = time.perf_counter()
+    async with SessionLocal() as db:
+        repo = AgentsRepository(db)
+        task = await repo.get_task(task_id)
+        if not task:
+            return
+        if task.status in ("succeeded", "failed", "running"):
+            return
+        agent = await repo.get_agent(task.agent_id)
+        if not agent:
+            return
+        resources = await repo.get_resources(agent.id)
+        gateway = GatewayService(GatewayRepository(db), ModelsRepository(db))
+        eff_principal = principal or Principal(
+            user_id=task.created_by,
+            org_id=task.org_id,
+            email="worker@aipostway.local",
+            display_name="任务执行器",
+            auth_type="jwt",
+            permissions={"gateway:call", "agent:run"},
+            is_super_admin=True,
+        )
+        task.status = "running"
+        await db.commit()
+
+        async def on_step(step_no: int, phase: str, thought: str, action: str, observation: str, tokens: int, latency_ms: int):
+            await repo.append_step(
+                AgentStep(
+                    task_id=task.id,
+                    step_no=step_no,
+                    phase=phase,
+                    thought=thought,
+                    action=action,
+                    observation=observation,
+                    tokens=tokens,
+                    latency_ms=latency_ms,
+                )
+            )
+
+        try:
+            state = {
+                "input_text": task.input_text,
+                "system_prompt": agent.system_prompt,
+                "model_name": agent.model_name,
+                "tool_refs": agent.tool_refs or [],
+                "resources": [
+                    {"resource_type": r.resource_type, "name": r.name, "uri": r.uri}
+                    for r in resources
+                ],
+                "step_no": 0,
+                "max_steps": int(agent.config_json.get("max_steps", get_settings().agent_max_steps)),
+                "observations": [],
+                "plan": "",
+                "report": "",
+                "tokens": 0,
+                "need_more": False,
+                "principal": eff_principal,
+                "gateway": gateway,
+                "on_step": on_step,
+            }
+            result = await build_agent_graph().ainvoke(state)
+            report = result["report"]
+            storage = Path(get_settings().storage_dir) / "reports"
+            storage.mkdir(parents=True, exist_ok=True)
+            doc_path = storage / f"{task.id}.md"
+            doc_path.write_text(
+                f"# {agent.name} 分析报告\n\n"
+                f"- 任务 ID：{task.id}\n- 输入：{task.input_text}\n- 模型：{agent.model_name}\n\n"
+                f"## 报告正文\n\n{report}\n",
+                encoding="utf-8",
+            )
+            task.status = "succeeded"
+            task.output_text = report
+            task.output_doc_path = str(doc_path)
+            task.tokens = int(result["tokens"])
+            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            await db.commit()
+            logger.info("agent_task_succeeded", extra={"event": "task_done", "task_id": task.id})
+        except Exception as exc:
+            task.status = "failed"
+            task.error_message = str(exc)[:500]
+            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            await db.commit()
+            logger.exception("agent_task_failed", extra={"event": "task_failed", "task_id": task.id})
