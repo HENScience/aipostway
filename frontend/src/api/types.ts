@@ -122,6 +122,7 @@ export interface AgentTask {
   id: string;
   agent_id: string;
   agent_name: string;
+  session_id: string | null;
   status: string;
   input_text: string;
   output_text: string | null;

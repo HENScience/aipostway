@@ -13,7 +13,7 @@ from app.agents.repository import AgentsRepository
 from app.agents.tools import build_tool_registry
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.core.errors import ForbiddenError, NotFoundError
+from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.core.redis import STREAM_TASKS, cache
 from app.gateway.repository import GatewayRepository
@@ -81,6 +81,18 @@ class AgentsService:
             ).scalars().first()
             if not model:
                 raise NotFoundError(f"模型 {data['model_name']} 不存在或未启用，请先在模型配置中添加")
+        if data.get("config_json") is not None:
+            merged = dict(agent.config_json or {})
+            merged.update(data["config_json"])
+            if "max_steps" in merged:
+                try:
+                    steps = int(merged["max_steps"])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError("最大执行步骤数必须为整数") from exc
+                if not 1 <= steps <= 64:
+                    raise ValidationError("最大执行步骤数须在 1~64 之间")
+                merged["max_steps"] = steps
+            data["config_json"] = merged
         for field, value in data.items():
             if value is not None:
                 setattr(agent, field, value)
@@ -111,7 +123,9 @@ class AgentsService:
         self._check(principal, "agent:read")
         return await self.repo.get_resources(agent_id)
 
-    async def create_task(self, agent_id: str, input_text: str, principal: Principal) -> AgentTask:
+    async def create_task(
+        self, agent_id: str, input_text: str, principal: Principal, session_id: str | None = None
+    ) -> AgentTask:
         self._check(principal, "agent:run")
         agent = await self.repo.get_agent(agent_id)
         if not agent or agent.status != "active":
@@ -124,6 +138,7 @@ class AgentsService:
             status="queued",
             input_text=input_text,
             created_by=principal.user_id,
+            session_id=session_id,
         )
         await self.repo.save(task)
         payload = {"task_id": task.id, "org_id": principal.org_id}

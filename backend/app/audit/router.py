@@ -21,10 +21,15 @@ async def list_tasks(
     status: str | None = None,
     limit: int = 50,
     agent_id: str | None = None,
+    session_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
     p: Principal = Depends(require_permission("audit:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _svc(db).list_tasks(p, status, limit, agent_id)
+    return await _svc(db).list_tasks(
+        p, status, limit, agent_id, session_id, created_from, created_to
+    )
 
 
 @router.get("/tasks/{task_id}")

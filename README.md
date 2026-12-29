@@ -15,7 +15,7 @@
 | --- | --- |
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
 | **模型配置** | 单一模块整合厂商/Key 与网关调用：多厂商接入（OpenAI 兼容 / Anthropic）、多 API Key 池（权重、探活、故障转移）、模型目录同步与增删改、在线调试、流式 SSE、调用日志、三层限流与 Token 计量 |
-| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；Agent 设置页内提供该 Agent 的历史任务审计与结果文档，并支持修改绑定模型。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
+| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |
@@ -114,9 +114,9 @@ Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipo
 | 服务 | 地址 |
 | --- | --- |
 | 管理台 Web | http://localhost:8080 |
-| API 文档（Swagger） | http://localhost:8000/docs |
-| ReDoc | http://localhost:8000/redoc |
-| OpenAPI Schema | http://localhost:8000/openapi.json |
+| API 文档（Swagger） | http://localhost:8080/docs（Nginx 转发至后端，无需重复登录） |
+| ReDoc | http://localhost:8080/redoc |
+| OpenAPI Schema | http://localhost:8080/openapi.json |
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
 
@@ -304,7 +304,7 @@ uv run alembic upgrade head
 
 ### API
 
-Docker 模式下访问 http://localhost:8000/docs；本地开发模式下后端 8000 端口同样提供 Swagger / ReDoc（非生产环境）。
+Docker 模式下从「API 与 CLI」页点击 OpenAPI /docs 或 ReDoc，即可直接打开后端接口文档（Nginx 将 `/docs`、`/redoc`、`/openapi.json` 转发至 API 服务，不会跳回登录页；非生产环境生效）。本地开发模式下后端 8000 端口同样提供 Swagger / ReDoc。
 
 Agent 任务支持 SSE 流式订阅 `GET /api/v1/agents/tasks/{task_id}/stream`，按阶段增量返回 `status / step / done` 事件；按 Agent 查询历史审计可使用 `GET /api/v1/audit/tasks?agent_id={agent_id}`。
 

@@ -16,9 +16,11 @@ class AgentCreate(BaseModel):
 
 
 class AgentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
     model_name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=2000)
     system_prompt: str | None = Field(default=None, max_length=8000)
+    config_json: dict[str, Any] | None = None
 
 
 class AgentResourceCreate(BaseModel):
@@ -43,6 +45,7 @@ class AgentOut(BaseModel):
 class TaskCreate(BaseModel):
     agent_id: str
     input_text: str = Field(min_length=1, max_length=8000)
+    session_id: str | None = Field(default=None, max_length=64)
 
 
 class StepOut(BaseModel):
@@ -60,6 +63,7 @@ class TaskOut(BaseModel):
     id: str
     agent_id: str
     agent_name: str
+    session_id: str | None = None
     status: str
     input_text: str
     output_text: str | None

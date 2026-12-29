@@ -1,13 +1,32 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.audit.repository import AuditRepository
-from app.core.errors import ForbiddenError, NotFoundError
+from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.shared.deps import Principal
 
 logger = get_logger("aipostway.audit")
+
+
+def _parse_time(value: str | None, *, end_of_day: bool = False) -> datetime | None:
+    if not value or not value.strip():
+        return None
+    raw = value.strip()
+    try:
+        if len(raw) == 10:
+            dt = datetime.strptime(raw, "%Y-%m-%d")
+            if end_of_day:
+                dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+            return dt.replace(tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError as exc:
+        raise ValidationError("时间格式不正确，请使用 YYYY-MM-DD 或 ISO 8601") from exc
 
 
 class AuditService:
@@ -19,10 +38,24 @@ class AuditService:
             raise ForbiddenError()
 
     async def list_tasks(
-        self, principal: Principal, status: str | None = None, limit: int = 50, agent_id: str | None = None
+        self,
+        principal: Principal,
+        status: str | None = None,
+        limit: int = 50,
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
     ) -> list[dict]:
         self._check(principal)
-        tasks = await self.repo.list_tasks(status, limit, agent_id)
+        tasks = await self.repo.list_tasks(
+            status=status,
+            limit=limit,
+            agent_id=agent_id,
+            session_id=session_id,
+            created_from=_parse_time(created_from),
+            created_to=_parse_time(created_to, end_of_day=True),
+        )
         return [self._serialize(t) for t in tasks]
 
     async def get_task(self, task_id: str, principal: Principal) -> dict:
@@ -56,6 +89,7 @@ class AuditService:
         return {
             "id": t.id,
             "agent_id": t.agent_id,
+            "session_id": t.session_id,
             "status": t.status,
             "input_text": t.input_text,
             "output_text": t.output_text,

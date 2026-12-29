@@ -72,8 +72,8 @@ async def list_resources(agent_id: str, p: Principal = Depends(require_permissio
 
 @router.post("/tasks", status_code=202)
 async def create_task(body: TaskCreate, p: Principal = Depends(require_permission("agent:run")), db: AsyncSession = Depends(get_db)):
-    task = await _svc(db).create_task(body.agent_id, body.input_text, p)
-    return {"id": task.id, "status": task.status, "agent_id": task.agent_id}
+    task = await _svc(db).create_task(body.agent_id, body.input_text, p, body.session_id)
+    return {"id": task.id, "status": task.status, "agent_id": task.agent_id, "session_id": task.session_id}
 
 
 @router.get("/tasks/{task_id}/stream")

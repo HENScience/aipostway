@@ -61,7 +61,7 @@ export function AgentsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">Agents</h1>
-          <p className="page-desc">选择智能体开始对话，推理与工具调用过程实时流式展示；点击设置可查看该 Agent 的任务审计</p>
+          <p className="page-desc">选择智能体开始对话，推理与工具调用过程实时流式展示；点击设置可修改配置并查看该 Agent 的审计</p>
         </div>
         <div className="head-actions">
           <button className="btn primary" onClick={() => setCreateOpen(true)}><Plus /> 创建 Agent</button>
@@ -95,7 +95,7 @@ export function AgentsPage() {
               </div>
               <div className="agent-card-foot">
                 <button className="btn sm primary" onClick={(e) => { e.stopPropagation(); navigate(`/agents/${a.id}`); }}>进入对话</button>
-                <Link className="btn sm" to={`/agents/${a.id}/settings`} onClick={(e) => e.stopPropagation()}><Settings2 /> 设置与审计</Link>
+                <Link className="btn sm" to={`/agents/${a.id}/settings`} onClick={(e) => e.stopPropagation()}><Settings2 /> 设置</Link>
               </div>
             </div>
           ))}

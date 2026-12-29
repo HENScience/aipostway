@@ -193,6 +193,7 @@ class AgentTask(Base, TimestampMixin):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
 
 class AgentStep(Base, TimestampMixin):

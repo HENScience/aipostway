@@ -50,7 +50,7 @@ const TITLES: Record<string, string> = {
 };
 
 function titleFor(pathname: string) {
-  if (/^\/agents\/[^/]+\/settings$/.test(pathname)) return 'Agent 设置与审计';
+  if (/^\/agents\/[^/]+\/settings$/.test(pathname)) return 'Agent 设置';
   if (/^\/agents\/[^/]+$/.test(pathname)) return 'Agent 对话';
   return TITLES[pathname] || 'AIPostway';
 }

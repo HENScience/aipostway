@@ -458,3 +458,13 @@ tr:hover td { background: #FAFBFF; }
 @keyframes ccIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @keyframes ccPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .cc-pulse { animation: ccPulse 1.4s ease-in-out infinite; }
+
+/* 审计筛选栏 */
+.audit-filters {
+  display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; margin-bottom: 12px;
+  background: #F8FAFD; border: 1px solid var(--border); border-radius: 8px;
+}
+.audit-filters .form-field { margin-bottom: 0; min-width: 140px; flex: 1 1 150px; }
+.audit-filters .form-field label { font-size: 11px; }
+.audit-filters .btn { height: 34px; }

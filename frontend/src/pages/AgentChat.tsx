@@ -23,6 +23,18 @@ type Run = {
   latency_ms: number;
 };
 
+function getSessionId(agentId: string): string {
+  const key = `aipostway:session:${agentId}`;
+  let sid = sessionStorage.getItem(key);
+  if (!sid) {
+    sid = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `s-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    sessionStorage.setItem(key, sid);
+  }
+  return sid;
+}
+
 const SUGGESTIONS = [
   '分析上季度各业务线销售与毛利表现，识别异常并生成经营分析报告',
   '对比近三个月模型调用成本与成功率，给出优化建议',
@@ -71,6 +83,7 @@ export function AgentChatPage() {
       const created = await post<{ id: string }>('/api/v1/agents/tasks', {
         agent_id: agent.id,
         input_text: text,
+        session_id: getSessionId(agent.id),
       });
       patchRun(key, (r) => ({ ...r, taskId: created.id, status: 'running' }));
       qc.invalidateQueries({ queryKey: ['stats'] });
@@ -93,7 +106,7 @@ export function AgentChatPage() {
           qc.invalidateQueries({ queryKey: ['audit-tasks-all'] });
         },
         onError: (message) => patchRun(key, (r) => ({ ...r, status: 'failed', error: message })),
-        onTimeout: () => patchRun(key, (r) => ({ ...r, error: '连接超时，请前往设置与审计查看任务最终结果' })),
+        onTimeout: () => patchRun(key, (r) => ({ ...r, error: '连接超时，请前往设置查看任务最终结果' })),
       }, controller.signal);
     } catch (e) {
       if ((e as Error).name !== 'AbortError') {
@@ -127,7 +140,7 @@ export function AgentChatPage() {
           {agent && <Badge text={agent.type === 'general' ? '通用 Agent' : '自定义 Agent'} />}
           <span className="cc-header-sub">{agent?.model_name || agent?.description || ''}</span>
         </div>
-        <Link to={`/agents/${agentId}/settings`} className="btn sm ghost"><Settings2 /> 设置与审计</Link>
+        <Link to={`/agents/${agentId}/settings`} className="btn sm ghost"><Settings2 /> 设置</Link>
       </div>
 
       {agent && !agent.model_name && (

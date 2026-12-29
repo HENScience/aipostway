@@ -78,6 +78,7 @@ def create_app() -> FastAPI:
         docs_url=None if s.env == "production" else "/docs",
         redoc_url=None if s.env == "production" else "/redoc",
         openapi_url=None if s.env == "production" else "/openapi.json",
+        swagger_ui_parameters={"persistAuthorization": True, "displayRequestDuration": True},
     )
     app.add_middleware(
         CORSMiddleware,
