@@ -42,6 +42,7 @@ export interface ModelCatalogItem {
   model_name: string;
   display_name: string;
   context_length: number;
+  max_output_tokens: number;
   input_price_per_1k: number;
   output_price_per_1k: number;
   is_default: boolean;

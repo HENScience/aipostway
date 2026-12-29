@@ -20,6 +20,7 @@ class AgentState(TypedDict):
     task_id: str
     system_prompt: str
     model_name: str
+    max_output_tokens: int | None
     tool_refs: list[str]
     resources: list[dict]
     step_no: int
@@ -75,7 +76,7 @@ async def reason_node(state: AgentState) -> AgentState:
         if m.get("role") != "tool" or m.get("_task_id") == current_task
     ]
     resp = await state["gateway"].chat_with_tools(
-        ChatRequest(model=state["model_name"], messages=messages, temperature=0.3, max_tokens=2048),
+        ChatRequest(model=state["model_name"], messages=messages, temperature=0.3, max_tokens=state.get("max_output_tokens")),
         state["principal"],
         state["tool_schemas"],
     )
@@ -151,7 +152,7 @@ async def finish_node(state: AgentState) -> AgentState:
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": f"原始目标：{state['input_text']}\n请给出当前结论。"}],
             temperature=0.3,
-            max_tokens=2048,
+            max_tokens=state.get("max_output_tokens"),
         ),
         state["principal"],
     )

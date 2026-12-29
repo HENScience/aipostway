@@ -264,11 +264,13 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             context_messages = await build_context_messages(
                 db, session, task, gateway, eff_principal, agent.model_name, system_prompt
             )
+            catalog_model = await gateway.models_service.repo.get_model_by_name(agent.model_name)
             state = {
                 "input_text": task.input_text,
                 "task_id": task.id,
                 "system_prompt": agent.system_prompt,
                 "model_name": agent.model_name,
+                "max_output_tokens": catalog_model.max_output_tokens if catalog_model else None,
                 "tool_refs": agent.tool_refs or [],
                 "resources": resource_dicts,
                 "step_no": 0,

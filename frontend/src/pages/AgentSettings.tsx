@@ -3,11 +3,11 @@ import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, Database, Download, FileUp, MessageSquare,
-  RefreshCw, Save, Search, Sparkles, X,
+  RefreshCw, Save, Search, Sparkles, Trash2, X,
 } from 'lucide-react';
-import { apiText, get, patch, post } from '../api/client';
+import { apiText, del, get, patch, post } from '../api/client';
 import type { Agent, AgentResource, AgentTask, AuditPageResult, Provider } from '../api/types';
-import { Badge, Card, StateView, formatNumber, formatTime, useToast } from '../components/ui';
+import { Badge, Card, Modal, StateView, formatNumber, formatTime, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
 type AuditFilters = {
@@ -27,6 +27,7 @@ export function AgentSettingsPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [deletingTask, setDeletingTask] = useState<AgentTask | null>(null);
   const [fileForm, setFileForm] = useState({ name: '', uri: '' });
   const [dbForm, setDbForm] = useState({ name: '', uri: '' });
   const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
@@ -58,6 +59,7 @@ export function AgentSettingsPage() {
   useEffect(() => {
     setDirty(false);
     setSelectedId(null);
+    setDeletingTask(null);
     setFilters(EMPTY_FILTERS);
     setPage(1);
   }, [agentId]);
@@ -155,6 +157,21 @@ export function AgentSettingsPage() {
       a.click();
       URL.revokeObjectURL(url);
       toast('报告已下载', 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  }
+
+  async function confirmDeleteTask() {
+    if (!deletingTask) return;
+    const target = deletingTask;
+    try {
+      await del(`/api/v1/audit/tasks/${target.id}`);
+      setDeletingTask(null);
+      if (selectedId === target.id) setSelectedId(null);
+      if (items.length === 1 && page > 1) setPage((p) => p - 1);
+      else await tasks.refetch();
+      toast('任务及其推理轨迹、报告已删除', 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
     }
@@ -324,6 +341,10 @@ export function AgentSettingsPage() {
                         onClick={() => void downloadReport(t)}>
                         <Download /> 下载报告
                       </button>
+                      <button className="btn sm danger" title="删除任务、推理轨迹与报告"
+                        onClick={() => setDeletingTask(t)}>
+                        <Trash2 /> 删除
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -389,6 +410,24 @@ export function AgentSettingsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {deletingTask && (
+        <Modal
+          title="删除审计任务"
+          onClose={() => setDeletingTask(null)}
+          footer={<>
+            <button className="btn" onClick={() => setDeletingTask(null)}>取消</button>
+            <button className="btn danger" onClick={() => void confirmDeleteTask()}>确认删除</button>
+          </>}
+        >
+          <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+            确认删除任务 <strong className="mono">{deletingTask.id.slice(0, 8)}</strong>（{formatTime(deletingTask.created_at)}）？
+            <p style={{ color: 'var(--text-secondary)', marginTop: 10 }}>
+              将一并删除该任务的推理轨迹、审计记录与 MinIO / 本地报告副本，操作不可恢复。
+            </p>
+          </div>
+        </Modal>
       )}
     </>
   );

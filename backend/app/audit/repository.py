@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AgentStep, AgentTask
@@ -94,3 +94,8 @@ class AuditRepository:
             .scalars()
             .all()
         )
+
+    async def delete_task(self, task: AgentTask) -> None:
+        await self.db.execute(delete(AgentStep).where(AgentStep.task_id == task.id))
+        await self.db.delete(task)
+        await self.db.commit()

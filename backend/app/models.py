@@ -120,6 +120,7 @@ class ModelCatalog(Base, TimestampMixin):
     model_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
     context_length: Mapped[int] = mapped_column(Integer, default=8192, nullable=False)
+    max_output_tokens: Mapped[int] = mapped_column(Integer, default=8192, nullable=False)
     input_price_per_1k: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     output_price_per_1k: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

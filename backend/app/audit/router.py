@@ -61,3 +61,9 @@ async def get_task(task_id: str, p: Principal = Depends(require_permission("audi
 async def download_report(task_id: str, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
     filename, content = await _svc(db).get_report(task_id, p)
     return PlainTextResponse(content, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.delete("/tasks/{task_id}")
+async def delete_task(task_id: str, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_task(task_id, p)
+    return {"message": "任务已删除"}

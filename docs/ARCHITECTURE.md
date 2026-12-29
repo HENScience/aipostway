@@ -229,7 +229,7 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 | `api_keys` | name, key_hash, prefix, scopes, quota, expires_at | 面向调用方的 API Key |
 | `providers` | name, base_url, protocol, status, config_json | 模型厂商 |
 | `provider_keys` | provider_id, encrypted_key, status, fail_count, cooling_until | 厂商多 Key 池 |
-| `model_catalog` | provider_id, model_name, display_name, context_length, input_price, output_price, enabled | 模型目录 |
+| `model_catalog` | provider_id, model_name, display_name, context_length, max_output_tokens, input_price, output_price, enabled | 模型目录；`max_output_tokens` 控制单次输出/报告上限 |
 | `apps` | name, org_id, rate_limit_rpm, token_quota | 调用方应用 |
 | `gateway_call_log` | request_id, org_id, app_id, user_id, model_id, prompt_tokens, completion_tokens, cost, latency_ms, status, error_code | 计量与审计 |
 | `agents` | type(general/custom), name, description, model_id, system_prompt, config_json, status | Agent 定义 |

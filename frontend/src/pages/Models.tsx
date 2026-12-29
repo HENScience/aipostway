@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, RefreshCw, Send, Trash2, Zap } from 'lucide-react';
 import { ApiError, del, get, getAccessToken, patch, post } from '../api/client';
@@ -45,6 +45,7 @@ export function ModelsPage() {
     setForm({
       display_name: m.display_name,
       context_length: String(m.context_length),
+      max_output_tokens: String(m.max_output_tokens ?? 8192),
       input_price_per_1k: String(m.input_price_per_1k),
       output_price_per_1k: String(m.output_price_per_1k),
       enabled: m.enabled ? 'true' : 'false',
@@ -72,6 +73,7 @@ export function ModelsPage() {
         await patch(`/api/v1/providers/models/${editingModel.id}`, {
           display_name: form.display_name,
           context_length: Number(form.context_length),
+          max_output_tokens: Number(form.max_output_tokens || 8192),
           input_price_per_1k: Number(form.input_price_per_1k),
           output_price_per_1k: Number(form.output_price_per_1k),
           enabled: form.enabled !== 'false',
@@ -84,6 +86,7 @@ export function ModelsPage() {
           model_name: form.model_name,
           display_name: form.display_name || form.model_name,
           context_length: Number(form.context_length || 8192),
+          max_output_tokens: Number(form.max_output_tokens || 8192),
           input_price_per_1k: Number(form.input_price_per_1k || 0),
           output_price_per_1k: Number(form.output_price_per_1k || 0),
         });
@@ -197,7 +200,7 @@ export function ModelsPage() {
             >
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th>模型标识</th><th>显示名</th><th>厂商</th><th>上下文长度</th><th>输入单价 /1K</th><th>输出单价 /1K</th><th>默认</th><th>状态</th><th>操作</th></tr></thead>
+                  <thead><tr><th>模型标识</th><th>显示名</th><th>厂商</th><th>上下文长度</th><th>最大输出长度</th><th>输入单价 /1K</th><th>输出单价 /1K</th><th>默认</th><th>状态</th><th>操作</th></tr></thead>
                   <tbody>
                     {allModels.map((m) => (
                       <tr key={m.id}>
@@ -205,6 +208,7 @@ export function ModelsPage() {
                         <td>{m.display_name || '—'}</td>
                         <td>{m.provider_name}</td>
                         <td>{formatNumber(m.context_length)}</td>
+                        <td>{formatNumber(m.max_output_tokens ?? 8192)}</td>
                         <td>¥{m.input_price_per_1k}</td>
                         <td>¥{m.output_price_per_1k}</td>
                         <td>{m.is_default ? '是' : '否'}</td>
@@ -217,7 +221,7 @@ export function ModelsPage() {
                         </td>
                       </tr>
                     ))}
-                    {!allModels.length && <tr><td colSpan={9} style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>暂无模型，请先同步模型或点击「新增模型」</td></tr>}
+                    {!allModels.length && <tr><td colSpan={10} style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>暂无模型，请先同步模型或点击「新增模型」</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -270,8 +274,9 @@ export function ModelsPage() {
               <div className="form-field"><label>显示名称</label><input className="input" value={form.display_name || ''} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></div>
               <div className="form-row">
                 <div className="form-field"><label>上下文长度</label><input className="input" type="number" value={form.context_length || ''} onChange={(e) => setForm({ ...form, context_length: e.target.value })} /></div>
-                <div className="form-field"><label>启用状态</label><select className="select" value={form.enabled || 'true'} onChange={(e) => setForm({ ...form, enabled: e.target.value })}><option value="true">启用</option><option value="false">禁用</option></select></div>
+                <div className="form-field"><label>最大输出长度（tokens，控制单次回复/报告上限）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || '8192'} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} /></div>
               </div>
+              <div className="form-field"><label>启用状态</label><select className="select" value={form.enabled || 'true'} onChange={(e) => setForm({ ...form, enabled: e.target.value })}><option value="true">启用</option><option value="false">禁用</option></select></div>
               <div className="form-row">
                 <div className="form-field"><label>输入单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.input_price_per_1k || ''} onChange={(e) => setForm({ ...form, input_price_per_1k: e.target.value })} /></div>
                 <div className="form-field"><label>输出单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.output_price_per_1k || ''} onChange={(e) => setForm({ ...form, output_price_per_1k: e.target.value })} /></div>
@@ -290,9 +295,12 @@ export function ModelsPage() {
               <div className="form-field"><label>显示名称</label><input className="input" value={form.display_name || ''} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></div>
               <div className="form-row">
                 <div className="form-field"><label>上下文长度</label><input className="input" type="number" value={form.context_length || '8192'} onChange={(e) => setForm({ ...form, context_length: e.target.value })} /></div>
-                <div className="form-field"><label>输入单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.input_price_per_1k || '0'} onChange={(e) => setForm({ ...form, input_price_per_1k: e.target.value })} /></div>
+                <div className="form-field"><label>最大输出长度（tokens）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || '8192'} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} /></div>
               </div>
-              <div className="form-field"><label>输出单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.output_price_per_1k || '0'} onChange={(e) => setForm({ ...form, output_price_per_1k: e.target.value })} /></div>
+              <div className="form-row">
+                <div className="form-field"><label>输入单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.input_price_per_1k || '0'} onChange={(e) => setForm({ ...form, input_price_per_1k: e.target.value })} /></div>
+                <div className="form-field"><label>输出单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.output_price_per_1k || '0'} onChange={(e) => setForm({ ...form, output_price_per_1k: e.target.value })} /></div>
+              </div>
             </>
           )}
           {modal === 'delete-model' && deletingModel && (
@@ -325,6 +333,12 @@ function GatewayDebugPanel() {
   const [metrics, setMetrics] = useState<{ request_id?: string; cost_cny?: number; latency_ms?: number; usage?: ChatCompletion['usage'] } | null>(null);
 
   const selectedModel = model || models[0]?.model_name || '';
+
+  useEffect(() => {
+    const picked = models.find((m) => m.model_name === selectedModel);
+    if (picked) setMaxTokens(String(picked.max_output_tokens ?? 8192));
+    // 仅在模型选择或模型目录变化时同步默认输出长度
+  }, [selectedModel, providers.data]);
 
   async function send() {
     if (!selectedModel) {

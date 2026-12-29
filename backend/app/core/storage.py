@@ -88,6 +88,17 @@ class ReportStorage:
             self._bucket_ready = False
             return None
 
+    async def delete_report(self, path: str) -> None:
+        """删除 MinIO 报告对象；失败仅记录告警，不影响任务记录删除。"""
+        if not path.startswith(MINIO_PREFIX) or not self.client:
+            return
+        key = self.object_key(path)
+        try:
+            await self._ensure_bucket()
+            await asyncio.to_thread(self.client.remove_object, self.bucket, key)
+        except Exception as exc:
+            logger.warning("minio_delete_failed", extra={"event": "minio_delete_failed", "key": key, "error": str(exc)})
+
     async def presigned_url(self, path: str, expires: int = 3600) -> str | None:
         if not path.startswith(MINIO_PREFIX) or not self.client:
             return None

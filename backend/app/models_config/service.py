@@ -74,6 +74,7 @@ class ModelsService:
                             "model_name": m.model_name,
                             "display_name": m.display_name,
                             "context_length": m.context_length,
+                            "max_output_tokens": m.max_output_tokens,
                             "input_price_per_1k": m.input_price_per_1k,
                             "output_price_per_1k": m.output_price_per_1k,
                             "is_default": m.is_default,
@@ -185,6 +186,7 @@ class ModelsService:
                 model_name=name,
                 display_name=name,
                 context_length=int(provider.config_json.get("context_length", 8192)),
+                max_output_tokens=int(provider.config_json.get("max_output_tokens", 8192)),
                 input_price_per_1k=float(provider.config_json.get("input_price_per_1k", 0.0)),
                 output_price_per_1k=float(provider.config_json.get("output_price_per_1k", 0.0)),
                 is_default=not existing,
@@ -214,6 +216,7 @@ class ModelsService:
             model_name=body.model_name,
             display_name=body.display_name or body.model_name,
             context_length=body.context_length,
+            max_output_tokens=body.max_output_tokens,
             input_price_per_1k=body.input_price_per_1k,
             output_price_per_1k=body.output_price_per_1k,
         )
@@ -278,6 +281,7 @@ class ModelsService:
                     {
                         "id": m.id, "provider_id": m.provider_id, "model_name": m.model_name,
                         "display_name": m.display_name, "context_length": m.context_length,
+                        "max_output_tokens": m.max_output_tokens,
                         "input_price_per_1k": m.input_price_per_1k,
                         "output_price_per_1k": m.output_price_per_1k,
                         "is_default": m.is_default, "enabled": m.enabled,

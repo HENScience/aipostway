@@ -6,6 +6,7 @@ from pathlib import Path
 from app.audit.repository import AuditRepository
 from app.core.config import get_settings
 from app.core.errors import ForbiddenError, NotFoundError, ValidationError
+from app.core.redis import cache
 from app.core.logging import get_logger
 from app.core.storage import MINIO_PREFIX, get_report_storage
 from app.shared.deps import Principal
@@ -128,6 +129,26 @@ class AuditService:
         if not path.exists():
             raise NotFoundError("结果文档文件缺失")
         return path.name, path.read_text(encoding="utf-8")
+
+    async def delete_task(self, task_id: str, principal: Principal) -> None:
+        self._check(principal)
+        task = await self.repo.get_task(task_id)
+        if not task:
+            raise NotFoundError("任务不存在")
+        if not principal.is_super_admin and task.org_id != principal.org_id:
+            raise ForbiddenError("无权删除其他组织的任务")
+        stored = task.output_doc_path
+        await self.repo.delete_task(task)
+        await cache.delete(f"aipostway:task_lock:{task_id}")
+        # 清理报告文件副本：MinIO 对象 + 本地回退副本
+        if stored and stored.startswith(MINIO_PREFIX):
+            await get_report_storage().delete_report(stored)
+        fallback = Path(get_settings().storage_dir) / "reports" / f"{task_id}.md"
+        try:
+            if fallback.exists():
+                fallback.unlink()
+        except OSError as exc:
+            logger.warning("report_cleanup_failed", extra={"event": "report_cleanup_failed", "task_id": task_id, "error": str(exc)})
 
     @staticmethod
     def _serialize(t) -> dict:

@@ -73,7 +73,7 @@ class GatewayService:
             system = "\n".join(str(m["content"]) for m in body["messages"] if m.get("role") == "system")
             payload = {
                 "model": body["model"],
-                "max_tokens": body.get("max_tokens", 2048),
+                "max_tokens": body.get("max_tokens") or 8192,
                 "messages": [m for m in body["messages"] if m.get("role") != "system"],
             }
             if system:
@@ -121,7 +121,7 @@ class GatewayService:
             "model": model.model_name,
             "messages": body.messages,
             "temperature": body.temperature,
-            "max_tokens": body.max_tokens,
+            "max_tokens": body.max_tokens if body.max_tokens is not None else model.max_output_tokens,
         }
         payload = {k: v for k, v in payload.items() if v is not None}
 
@@ -305,7 +305,7 @@ class GatewayService:
             system, anthropic_messages = self._to_anthropic_messages(body.messages)
             payload = {
                 "model": model.model_name,
-                "max_tokens": body.max_tokens or 2048,
+                "max_tokens": body.max_tokens or model.max_output_tokens,
                 "messages": anthropic_messages,
                 "tools": [
                     {"name": t["function"]["name"], "description": t["function"].get("description", ""),
@@ -324,7 +324,7 @@ class GatewayService:
                 "tools": tools,
                 "tool_choice": "auto",
                 "temperature": body.temperature,
-                "max_tokens": body.max_tokens,
+                "max_tokens": body.max_tokens if body.max_tokens is not None else model.max_output_tokens,
             }
             payload = {k: v for k, v in payload.items() if v is not None}
             url = provider.base_url.rstrip("/") + "/chat/completions"

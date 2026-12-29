@@ -52,6 +52,7 @@ const ENDPOINTS = [
   { method: 'GET', path: '/api/v1/audit/tasks/paged?agent_id=...&page=1', desc: '按日期倒序分页筛选审计任务', tag: '审计' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}', desc: '查询任务状态与步骤轨迹', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}/report', desc: '下载任务结果文档', tag: '审计' },
+  { method: 'DELETE', path: '/api/v1/audit/tasks/{task_id}', desc: '删除审计任务及轨迹与报告', tag: '审计' },
   { method: 'GET', path: '/api/v1/stats/overview', desc: '查询仪表盘统计数据', tag: '统计' },
   { method: 'GET', path: '/api/v1/gateway/logs', desc: '查询模型调用日志', tag: '审计' },
 ];
