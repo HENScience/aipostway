@@ -80,7 +80,9 @@ AIPostway/
 start-docker.bat
 ```
 
-脚本会自动完成：定位 `docker compose` → 检查 Docker 引擎 → 缺失 `.env` 时从 `.env.example` 创建并生成随机 `JWT_SECRET`、`AIPOSTWAY_SECRET_KEY` 与数据库密码 → 执行 `docker compose up -d --build` → 打印服务状态与访问地址。脚本正文采用 **GBK 编码 + `chcp 936` + CRLF 换行**，双击执行中文不乱码；执行完成或失败后均 `pause` 保留窗口，便于查看结果。
+脚本会自动完成：定位 `docker compose` → 检查 Docker 引擎 → 未配置镜像加速时自动为 Docker Desktop 写入国内镜像源（备份原 `daemon.json` 为 `.bak` 并等待引擎重载）→ 缺失 `.env` 时从 `.env.example` 创建并生成随机 `JWT_SECRET`、`AIPOSTWAY_SECRET_KEY` 与数据库密码 → 以项目名 **`aipostway`** 执行 `docker compose up -d --build` → 打印服务状态与访问地址。脚本正文采用 **GBK 编码 + `chcp 936` + CRLF 换行**，双击执行中文不乱码；主逻辑由 `call :main` 调用，顶层无条件 `pause`，执行完成或失败后均保留窗口，便于查看结果。
+
+> 国内网络若无法直连 Docker Hub（`auth.docker.io` 超时），可手动在 Docker Desktop → Settings → Docker Engine 的 `daemon.json` 中加入 `"registry-mirrors": ["https://docker.m.daocloud.io", "https://docker.1ms.run"]`；脚本也会自动补齐该配置。
 
 如需同时启动可选 MySQL 实例：
 
@@ -107,6 +109,8 @@ docker compose ps
 ```
 
 #### 访问地址与常用命令
+
+Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipostway`，Windows 脚本另设 `COMPOSE_PROJECT_NAME=aipostway`），容器统一命名为 `aipostway-postgres-1`、`aipostway-redis-1`、`aipostway-api-1`、`aipostway-worker-1`、`aipostway-web-1`，网络 `aipostway_default`、数据卷 `aipostway_*`。
 
 | 服务 | 地址 |
 | --- | --- |

@@ -17,12 +17,27 @@ depends_on = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
     for table in Base.metadata.sorted_tables:
-        columns = [c.copy() for c in table.columns]
-        constraints = [c.copy() for c in table.constraints]
+        inspector = sa.inspect(bind)
+        if table.name in inspector.get_table_names():
+            continue
+        cols = list(table.columns)
+        constraints_src = list(table.constraints)
+        indexes_src = list(table.indexes)
+        columns = []
+        for col in cols:
+            cp = col.copy()
+            # 由下方 table.indexes 统一创建索引，避免 create_table 与 create_index 重复建索引
+            cp.index = False
+            cp.unique = False
+            columns.append(cp)
+        constraints = [c.copy() for c in constraints_src]
         op.create_table(table.name, *columns, *constraints)
-        for idx in table.indexes:
-            op.create_index(idx.name, table.name, [c.name for c in idx.columns], unique=idx.unique)
+        existing = {i["name"] for i in sa.inspect(bind).get_indexes(table.name)}
+        for idx in indexes_src:
+            if idx.name and idx.name not in existing:
+                op.create_index(idx.name, table.name, [c.name for c in idx.columns], unique=idx.unique)
 
 
 def downgrade() -> None:

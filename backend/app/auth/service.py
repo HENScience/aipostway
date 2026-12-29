@@ -31,30 +31,37 @@ class AuthService:
         if await self.repo.get_user_by_email(email):
             return
         from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
 
         db = self.repo.db
-        org = (await db.execute(select(Organization).where(Organization.code == "default"))).scalar_one_or_none()
-        if not org:
-            org = Organization(name="默认企业组织", code="default")
-            db.add(org)
-        role = (await db.execute(select(Role).where(Role.code == "super_admin"))).scalar_one_or_none()
-        if not role:
-            role = Role(
-                code="super_admin",
-                name="超级管理员",
-                permissions=BUILTIN_PERMISSIONS["super_admin"],
-                builtin=True,
+        try:
+            org = (await db.execute(select(Organization).where(Organization.code == "default"))).scalar_one_or_none()
+            if not org:
+                org = Organization(name="默认企业组织", code="default")
+                db.add(org)
+            role = (await db.execute(select(Role).where(Role.code == "super_admin"))).scalar_one_or_none()
+            if not role:
+                role = Role(
+                    code="super_admin",
+                    name="超级管理员",
+                    permissions=BUILTIN_PERMISSIONS["super_admin"],
+                    builtin=True,
+                )
+                db.add(role)
+            user = User(
+                email=email,
+                display_name="系统管理员",
+                password_hash=hash_password(self.settings.bootstrap_admin_password),
             )
-            db.add(role)
-        user = User(
-            email=email,
-            display_name="系统管理员",
-            password_hash=hash_password(self.settings.bootstrap_admin_password),
-        )
-        db.add(user)
-        await db.flush()
-        db.add(Membership(user_id=user.id, org_id=org.id, role_id=role.id))
-        await db.commit()
+            db.add(user)
+            await db.flush()
+            db.add(Membership(user_id=user.id, org_id=org.id, role_id=role.id))
+            await db.commit()
+        except IntegrityError:
+            # 多 worker 进程同时启动时由另一个进程完成初始化，避免启动失败
+            await db.rollback()
+            logger.info("bootstrap_admin_concurrent", extra={"event": "bootstrap_admin"})
+            return
         logger.info("bootstrap_admin_created", extra={"event": "bootstrap_admin"})
 
     async def login(self, body: LoginRequest) -> tuple[TokenResponse, str]:

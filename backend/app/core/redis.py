@@ -111,10 +111,8 @@ class RedisCache:
     async def publish(self, stream: str, payload: dict) -> str:
         import json
 
-        flat = []
-        for k, v in payload.items():
-            flat.extend([k, json.dumps(v, ensure_ascii=False, default=str)])
-        return await self.client.xadd(stream, flat)
+        fields = {k: json.dumps(v, ensure_ascii=False, default=str) for k, v in payload.items()}
+        return await self.client.xadd(stream, fields)
 
     async def consume(self, stream: str, count: int = 1) -> list[dict]:
         import json
