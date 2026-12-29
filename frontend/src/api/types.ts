@@ -129,8 +129,18 @@ export interface AgentTask {
   tokens: number;
   latency_ms: number;
   error_message: string | null;
+  has_report?: boolean;
+  report_storage?: 'minio' | 'local';
   created_at: string;
   steps?: AgentStep[];
+}
+
+export interface AuditPageResult {
+  items: AgentTask[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 export interface AgentSession {

@@ -49,6 +49,7 @@ const ENDPOINTS = [
   { method: 'POST', path: '/api/v1/agents/tasks', desc: '创建 Agent 异步任务', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/agents/tasks/{task_id}/stream', desc: 'SSE 流式推送阶段、推理与工具结果', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/audit/tasks?agent_id=...', desc: '按 Agent 查询历史任务审计', tag: '审计' },
+  { method: 'GET', path: '/api/v1/audit/tasks/paged?agent_id=...&page=1', desc: '按日期倒序分页筛选审计任务', tag: '审计' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}', desc: '查询任务状态与步骤轨迹', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}/report', desc: '下载任务结果文档', tag: '审计' },
   { method: 'GET', path: '/api/v1/stats/overview', desc: '查询仪表盘统计数据', tag: '统计' },

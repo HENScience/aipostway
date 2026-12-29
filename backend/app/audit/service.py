@@ -48,6 +48,7 @@ class AuditService:
         session_id: str | None = None,
         created_from: str | None = None,
         created_to: str | None = None,
+        keyword: str | None = None,
     ) -> list[dict]:
         self._check(principal)
         tasks = await self.repo.list_tasks(
@@ -57,8 +58,40 @@ class AuditService:
             session_id=session_id,
             created_from=_parse_time(created_from),
             created_to=_parse_time(created_to, end_of_day=True),
+            keyword=(keyword or "").strip() or None,
         )
         return [self._serialize(t) for t in tasks]
+
+    async def list_tasks_paged(
+        self,
+        principal: Principal,
+        page: int = 1,
+        page_size: int = 10,
+        status: str | None = None,
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        created_from: str | None = None,
+        created_to: str | None = None,
+        keyword: str | None = None,
+    ) -> dict:
+        self._check(principal)
+        items, total = await self.repo.list_tasks_paged(
+            page=page,
+            page_size=page_size,
+            status=status,
+            agent_id=agent_id,
+            session_id=session_id,
+            created_from=_parse_time(created_from),
+            created_to=_parse_time(created_to, end_of_day=True),
+            keyword=(keyword or "").strip() or None,
+        )
+        return {
+            "items": [self._serialize(t) for t in items],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, (total + page_size - 1) // page_size),
+        }
 
     async def get_task(self, task_id: str, principal: Principal) -> dict:
         self._check(principal)
@@ -108,6 +141,7 @@ class AuditService:
             "tokens": t.tokens,
             "latency_ms": t.latency_ms,
             "error_message": t.error_message,
+            "has_report": bool(t.output_doc_path),
             "report_storage": "minio" if (t.output_doc_path or "").startswith(MINIO_PREFIX) else "local",
             "created_at": t.created_at.isoformat(),
         }

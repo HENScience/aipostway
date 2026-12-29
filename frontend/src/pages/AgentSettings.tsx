@@ -1,30 +1,37 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Database, Download, FileUp, MessageSquare, RefreshCw, Save } from 'lucide-react';
+import {
+  ArrowLeft, ChevronLeft, ChevronRight, Database, Download, FileUp, MessageSquare,
+  RefreshCw, Save, Search, Sparkles, X,
+} from 'lucide-react';
 import { apiText, get, patch, post } from '../api/client';
-import type { Agent, AgentResource, AgentTask, Provider } from '../api/types';
+import type { Agent, AgentResource, AgentTask, AuditPageResult, Provider } from '../api/types';
 import { Badge, Card, StateView, formatNumber, formatTime, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
 type AuditFilters = {
+  keyword: string;
   status: string;
   session_id: string;
   created_from: string;
   created_to: string;
 };
 
-const EMPTY_FILTERS: AuditFilters = { status: '', session_id: '', created_from: '', created_to: '' };
+const EMPTY_FILTERS: AuditFilters = {
+  keyword: '', status: '', session_id: '', created_from: '', created_to: '',
+};
 
 export function AgentSettingsPage() {
   const { agentId = '' } = useParams();
   const qc = useQueryClient();
   const toast = useToast();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [reportMd, setReportMd] = useState<string | null>(null);
   const [fileForm, setFileForm] = useState({ name: '', uri: '' });
   const [dbForm, setDbForm] = useState({ name: '', uri: '' });
   const [filters, setFilters] = useState<AuditFilters>(EMPTY_FILTERS);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [draft, setDraft] = useState({
     name: '', description: '', system_prompt: '', model_name: '', max_steps: 8,
   });
@@ -51,9 +58,18 @@ export function AgentSettingsPage() {
   useEffect(() => {
     setDirty(false);
     setSelectedId(null);
-    setReportMd(null);
     setFilters(EMPTY_FILTERS);
+    setPage(1);
   }, [agentId]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setSelectedId(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedId]);
 
   async function saveSettings() {
     if (!agent || !draft.name.trim()) {
@@ -88,14 +104,18 @@ export function AgentSettingsPage() {
     queryFn: () => get<AgentResource[]>(`/api/v1/agents/${agentId}/resources`),
     enabled: Boolean(agentId),
   });
-  const auditParams = new URLSearchParams({ agent_id: agentId, limit: '50' });
+
+  const auditParams = new URLSearchParams({
+    agent_id: agentId, page: String(page), page_size: String(pageSize),
+  });
+  if (filters.keyword.trim()) auditParams.set('keyword', filters.keyword.trim());
   if (filters.status) auditParams.set('status', filters.status);
   if (filters.session_id.trim()) auditParams.set('session_id', filters.session_id.trim());
   if (filters.created_from) auditParams.set('created_from', filters.created_from);
   if (filters.created_to) auditParams.set('created_to', filters.created_to);
   const tasks = useQuery({
-    queryKey: ['agent-audit', agentId, filters],
-    queryFn: () => get<AgentTask[]>(`/api/v1/audit/tasks?${auditParams.toString()}`),
+    queryKey: ['agent-audit', agentId, filters, page, pageSize],
+    queryFn: () => get<AuditPageResult>(`/api/v1/audit/tasks/paged?${auditParams.toString()}`),
     enabled: Boolean(agentId),
   });
   const detail = useQuery({
@@ -103,6 +123,11 @@ export function AgentSettingsPage() {
     queryFn: () => get<AgentTask>(`/api/v1/audit/tasks/${selectedId}`),
     enabled: Boolean(selectedId),
   });
+
+  function updateFilters(next: Partial<AuditFilters>) {
+    setFilters((prev) => ({ ...prev, ...next }));
+    setPage(1);
+  }
 
   function updateDraft<K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }));
@@ -119,25 +144,30 @@ export function AgentSettingsPage() {
     }
   }
 
-  async function previewReport(task: AgentTask) {
+  async function downloadReport(task: AgentTask) {
     try {
-      setReportMd(await apiText(`/api/v1/audit/tasks/${task.id}/report`));
+      const md = await apiText(`/api/v1/audit/tasks/${task.id}/report`);
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${task.id}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('报告已下载', 'success');
     } catch (e) {
       toast((e as Error).message, 'error');
     }
   }
 
-  function downloadReport(task: AgentTask) {
-    const blob = new Blob([reportMd || task.output_text || ''], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${task.id}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
+  const audit = tasks.data;
   const active = detail.data;
+  const items = audit?.items || [];
+  const totalPages = audit?.total_pages || 1;
+  const pageNumbers = Array.from(
+    { length: Math.min(5, totalPages) },
+    (_, i) => Math.min(Math.max(1, page - 2), Math.max(1, totalPages - 4)) + i,
+  ).filter((n) => n <= totalPages);
 
   return (
     <>
@@ -236,25 +266,32 @@ export function AgentSettingsPage() {
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <Card title="审计" sub="仅查询当前 Agent 的历史任务，支持按时间、会话 ID 与状态筛选，可回放执行阶段明细与结果文档"
+        <Card title="审计" sub="按日期倒序展示历史任务，支持关键词、日期、会话 ID 与状态筛选，可查看推理过程与下载报告"
           actions={
             <button className="btn sm" onClick={() => { void tasks.refetch(); if (selectedId) void detail.refetch(); }}><RefreshCw /> 刷新</button>
           }>
           <div className="audit-filters">
+            <div className="form-field" style={{ flex: '2 1 220px' }}><label>关键词</label>
+              <div className="audit-search">
+                <Search size={14} />
+                <input className="input" value={filters.keyword} placeholder="搜索任务 ID、输入内容或会话 ID"
+                  onChange={(e) => updateFilters({ keyword: e.target.value })} />
+              </div>
+            </div>
             <div className="form-field"><label>开始日期</label>
               <input className="input" type="date" value={filters.created_from}
-                onChange={(e) => setFilters({ ...filters, created_from: e.target.value })} />
+                onChange={(e) => updateFilters({ created_from: e.target.value })} />
             </div>
             <div className="form-field"><label>结束日期</label>
               <input className="input" type="date" value={filters.created_to}
-                onChange={(e) => setFilters({ ...filters, created_to: e.target.value })} />
+                onChange={(e) => updateFilters({ created_to: e.target.value })} />
             </div>
             <div className="form-field"><label>会话 ID / Session ID</label>
               <input className="input" value={filters.session_id} placeholder="输入完整或部分会话 ID"
-                onChange={(e) => setFilters({ ...filters, session_id: e.target.value })} />
+                onChange={(e) => updateFilters({ session_id: e.target.value })} />
             </div>
-            <div className="form-field"><label>状态</label>
-              <select className="select" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+            <div className="form-field" style={{ flex: '0 1 140px' }}><label>状态</label>
+              <select className="select" value={filters.status} onChange={(e) => updateFilters({ status: e.target.value })}>
                 <option value="">全部状态</option>
                 <option value="queued">排队中</option>
                 <option value="running">运行中</option>
@@ -262,55 +299,97 @@ export function AgentSettingsPage() {
                 <option value="failed">失败</option>
               </select>
             </div>
-            <button className="btn sm ghost" onClick={() => setFilters(EMPTY_FILTERS)}>重置筛选</button>
+            <button className="btn sm ghost" onClick={() => { setFilters(EMPTY_FILTERS); setPage(1); }}>重置筛选</button>
           </div>
-          <StateView loading={tasks.isLoading} error={tasks.error} empty={!tasks.data?.length} emptyText="没有符合条件的任务">
+
+          <StateView loading={tasks.isLoading} error={tasks.error} empty={!items.length} emptyText="没有符合条件的任务">
             <div className="table-wrap"><table>
               <thead><tr><th>任务 ID</th><th>会话 ID</th><th>状态</th><th>输入摘要</th><th>Token</th><th>耗时</th><th>创建时间</th><th>操作</th></tr></thead>
-              <tbody>{(tasks.data || []).map((t) => (
+              <tbody>{items.map((t) => (
                 <tr key={t.id}>
                   <td className="mono">{t.id.slice(0, 8)}</td>
                   <td className="mono" title={t.session_id || ''}>{t.session_id ? t.session_id.slice(0, 12) : '—'}</td>
                   <td><Badge status={t.status} /></td>
-                  <td style={{ maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.input_text}</td>
+                  <td style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.input_text}>{t.input_text}</td>
                   <td>{formatNumber(t.tokens)}</td>
                   <td>{t.latency_ms} ms</td>
                   <td>{formatTime(t.created_at)}</td>
-                  <td><button className={`btn sm ${selectedId === t.id ? 'primary' : ''}`}
-                    onClick={() => { setSelectedId(t.id); setReportMd(null); }}>明细回放</button></td>
+                  <td>
+                    <div className="audit-actions">
+                      <button className="btn sm" onClick={() => setSelectedId(t.id)}>
+                        <Sparkles /> 推理过程
+                      </button>
+                      <button className="btn sm" disabled={!t.has_report}
+                        title={t.has_report ? '下载任务报告 (.md)' : '该任务暂无报告文件'}
+                        onClick={() => void downloadReport(t)}>
+                        <Download /> 下载报告
+                      </button>
+                    </div>
+                  </td>
                 </tr>
               ))}</tbody>
             </table></div>
           </StateView>
 
-          {active && (
-            <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid var(--border)' }}>
-              <div className="card-head">
-                <div>
-                  <h3 className="card-title">执行明细 · {active.id.slice(0, 8)}</h3>
-                  <p className="card-sub">{active.input_text}</p>
-                </div>
-                {active.status === 'succeeded' && (
-                  <div className="inline-controls">
-                    <button className="btn sm" onClick={() => void previewReport(active)}>在线预览</button>
-                    <button className="btn sm primary" onClick={() => downloadReport(active)}><Download /> 下载报告</button>
-                  </div>
-                )}
-              </div>
-              <div style={{ marginBottom: 12, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                <Badge status={active.status} />
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{formatNumber(active.tokens)} tok · {active.latency_ms} ms</span>
-                {active.session_id && <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>session: {active.session_id}</span>}
-                {active.error_message && <span className="badge danger">{active.error_message}</span>}
-              </div>
-              <StateView loading={detail.isLoading} error={detail.error} empty={!active.steps?.length} emptyText="暂无阶段轨迹">
-                <StageTrace steps={active.steps || []} allOpenInitial />
-              </StateView>
-              {reportMd && <div className="report-md" style={{ marginTop: 14 }}>{reportMd}</div>}
+          <div className="audit-pagination">
+            <div className="audit-pagination-info">
+              共 <strong>{formatNumber(audit?.total || 0)}</strong> 条 · 按创建日期倒序 · 第 {page} / {totalPages} 页
             </div>
-          )}
+            <div className="audit-pagination-controls">
+              <label className="audit-page-size">每页
+                <select className="select" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}>
+                  <option value={10}>10 条</option>
+                  <option value={20}>20 条</option>
+                  <option value={50}>50 条</option>
+                </select>
+              </label>
+              <button className="btn sm ghost" disabled={page <= 1} onClick={() => setPage(1)} title="首页">«</button>
+              <button className="btn sm ghost" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} title="上一页"><ChevronLeft /></button>
+              {pageNumbers.map((n) => (
+                <button key={n} className={`btn sm ${n === page ? 'primary' : 'ghost'}`} onClick={() => setPage(n)}>{n}</button>
+              ))}
+              <button className="btn sm ghost" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} title="下一页"><ChevronRight /></button>
+              <button className="btn sm ghost" disabled={page >= totalPages} onClick={() => setPage(totalPages)} title="末页">»</button>
+            </div>
+          </div>
         </Card>
       </div>
+
+      {active && (
+        <div className="audit-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setSelectedId(null); }}>
+          <div className="audit-modal" role="dialog" aria-modal="true" aria-label="任务推理过程">
+            <div className="audit-modal-head">
+              <div>
+                <h3 className="card-title">推理过程 · 任务 {active.id.slice(0, 8)}</h3>
+                <p className="card-sub">{active.input_text}</p>
+              </div>
+              <button className="btn sm ghost" onClick={() => setSelectedId(null)} aria-label="关闭"><X /></button>
+            </div>
+            <div className="audit-modal-meta">
+              <Badge status={active.status} />
+              <span>{formatNumber(active.tokens)} tok · {active.latency_ms} ms</span>
+              <span>{formatTime(active.created_at)}</span>
+              {active.session_id && <span className="mono">session: {active.session_id}</span>}
+              {active.has_report && <span className="badge brand">{active.report_storage === 'minio' ? 'MinIO 报告' : '本地报告'}</span>}
+              {active.error_message && <span className="badge danger">{active.error_message}</span>}
+            </div>
+            <div className="audit-modal-body">
+              <StateView loading={detail.isLoading} error={detail.error} empty={!active.steps?.length} emptyText="该任务暂无推理步骤记录">
+                <StageTrace steps={active.steps || []} allOpenInitial />
+              </StateView>
+              {active.output_text && (
+                <div className="report-md" style={{ marginTop: 14 }}>{active.output_text}</div>
+              )}
+            </div>
+            <div className="audit-modal-foot">
+              <button className="btn sm" disabled={!active.has_report} onClick={() => void downloadReport(active)}>
+                <Download /> 下载报告
+              </button>
+              <button className="btn sm primary" onClick={() => setSelectedId(null)}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

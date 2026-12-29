@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,11 +24,31 @@ async def list_tasks(
     session_id: str | None = None,
     created_from: str | None = None,
     created_to: str | None = None,
+    keyword: str | None = None,
     p: Principal = Depends(require_permission("audit:read")),
     db: AsyncSession = Depends(get_db),
 ):
     return await _svc(db).list_tasks(
-        p, status, limit, agent_id, session_id, created_from, created_to
+        p, status, limit, agent_id, session_id, created_from, created_to, keyword
+    )
+
+
+# 注意：静态路径必须注册在 /tasks/{task_id} 之前，避免被当作任务 ID
+@router.get("/tasks/paged")
+async def list_tasks_paged(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    status: str | None = None,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    created_from: str | None = None,
+    created_to: str | None = None,
+    keyword: str | None = None,
+    p: Principal = Depends(require_permission("audit:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _svc(db).list_tasks_paged(
+        p, page, page_size, status, agent_id, session_id, created_from, created_to, keyword
     )
 
 

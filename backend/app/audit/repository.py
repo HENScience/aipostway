@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AgentStep, AgentTask
@@ -12,6 +12,37 @@ class AuditRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    def _conditions(
+        self,
+        status: str | None,
+        agent_id: str | None,
+        session_id: str | None,
+        created_from: datetime | None,
+        created_to: datetime | None,
+        keyword: str | None,
+    ) -> list:
+        conds = []
+        if status:
+            conds.append(AgentTask.status == status)
+        if agent_id:
+            conds.append(AgentTask.agent_id == agent_id)
+        if session_id:
+            conds.append(AgentTask.session_id.ilike(f"%{session_id}%"))
+        if created_from:
+            conds.append(AgentTask.created_at >= created_from)
+        if created_to:
+            conds.append(AgentTask.created_at <= created_to)
+        if keyword:
+            kw = f"%{keyword}%"
+            conds.append(
+                or_(
+                    AgentTask.input_text.ilike(kw),
+                    AgentTask.id.ilike(kw),
+                    AgentTask.session_id.ilike(kw),
+                )
+            )
+        return conds
+
     async def list_tasks(
         self,
         status: str | None = None,
@@ -20,19 +51,39 @@ class AuditRepository:
         session_id: str | None = None,
         created_from: datetime | None = None,
         created_to: datetime | None = None,
+        keyword: str | None = None,
     ) -> list[AgentTask]:
-        stmt = select(AgentTask).order_by(desc(AgentTask.created_at)).limit(min(limit, 200))
-        if status:
-            stmt = stmt.where(AgentTask.status == status)
-        if agent_id:
-            stmt = stmt.where(AgentTask.agent_id == agent_id)
-        if session_id:
-            stmt = stmt.where(AgentTask.session_id.ilike(f"%{session_id}%"))
-        if created_from:
-            stmt = stmt.where(AgentTask.created_at >= created_from)
-        if created_to:
-            stmt = stmt.where(AgentTask.created_at <= created_to)
+        stmt = (
+            select(AgentTask)
+            .where(*self._conditions(status, agent_id, session_id, created_from, created_to, keyword))
+            .order_by(desc(AgentTask.created_at), desc(AgentTask.id))
+            .limit(min(limit, 200))
+        )
         return list((await self.db.execute(stmt)).scalars().all())
+
+    async def list_tasks_paged(
+        self,
+        page: int = 1,
+        page_size: int = 10,
+        status: str | None = None,
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        created_from: datetime | None = None,
+        created_to: datetime | None = None,
+        keyword: str | None = None,
+    ) -> tuple[list[AgentTask], int]:
+        conds = self._conditions(status, agent_id, session_id, created_from, created_to, keyword)
+        total = int(
+            (await self.db.execute(select(func.count()).select_from(AgentTask).where(*conds))).scalar() or 0
+        )
+        stmt = (
+            select(AgentTask)
+            .where(*conds)
+            .order_by(desc(AgentTask.created_at), desc(AgentTask.id))
+            .limit(page_size)
+            .offset((page - 1) * page_size)
+        )
+        return list((await self.db.execute(stmt)).scalars().all()), total
 
     async def get_task(self, task_id: str) -> AgentTask | None:
         return await self.db.get(AgentTask, task_id)
