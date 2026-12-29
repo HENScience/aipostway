@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, Download, Loader2, Send, Settings2, Sparkles } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { ArrowLeft, Bot, Check, Download, Loader2, Send, Settings2, Sparkles } from 'lucide-react';
 import { get, post } from '../api/client';
 import { streamAgentTask } from '../api/stream';
 import type { StreamStep } from '../api/stream';
 import type { Agent } from '../api/types';
-import { Badge, formatNumber, useToast } from '../components/ui';
+import { Badge, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
 type Run = {
@@ -20,6 +22,12 @@ type Run = {
   tokens: number;
   latency_ms: number;
 };
+
+const SUGGESTIONS = [
+  '分析上季度各业务线销售与毛利表现，识别异常并生成经营分析报告',
+  '对比近三个月模型调用成本与成功率，给出优化建议',
+  '汇总当前数据资源，设计一份月度经营复盘框架',
+];
 
 export function AgentChatPage() {
   const { agentId = '' } = useParams();
@@ -106,74 +114,101 @@ export function AgentChatPage() {
   }
 
   return (
-    <div className="chat-shell">
-      <div className="chat-header">
+    <div className="cc-shell">
+      <div className="cc-header">
         <Link to="/agents" className="btn sm ghost"><ArrowLeft /> 返回列表</Link>
-        <div className="chat-agent-icon">{agent?.type === 'general' ? <Sparkles size={18} /> : <Bot size={18} />}</div>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="chat-agent-name">
-            {agent?.name || '加载中…'}
-            {agent && <Badge text={agent.type === 'general' ? '通用 Agent' : '自定义 Agent'} />}
-          </div>
-          <div className="chat-agent-sub">{agent?.description || agent?.model_name || ''}</div>
+        <div className="cc-header-icon">{agent?.type === 'general' ? <Sparkles size={16} /> : <Bot size={16} />}</div>
+        <div className="cc-header-title">
+          <span className="cc-header-name">{agent?.name || '加载中…'}</span>
+          {agent && <Badge text={agent.type === 'general' ? '通用 Agent' : '自定义 Agent'} />}
+          <span className="cc-header-sub">{agent?.model_name || agent?.description || ''}</span>
         </div>
-        <Link to={`/agents/${agentId}/settings`} className="btn sm"><Settings2 /> 设置与审计</Link>
+        <Link to={`/agents/${agentId}/settings`} className="btn sm ghost"><Settings2 /> 设置与审计</Link>
       </div>
 
-      <div className="chat-stream" ref={scrollRef}>
+      <div className="cc-stream" ref={scrollRef}>
         {!runs.length && (
-          <div className="chat-welcome">
-            <div className="chat-welcome-mark">{agent?.type === 'general' ? <Sparkles size={28} /> : <Bot size={28} />}</div>
-            <h2>{agent?.name || 'Agent'} 已就绪</h2>
-            <p>输入你的问题，智能体将自主规划、调用工具并流式输出推理过程与结果报告。</p>
-            <div className="chat-suggestions">
-              {[
-                '分析上季度各业务线销售与毛利表现，识别异常并生成经营分析报告',
-                '对比近三个月模型调用成本与成功率，给出优化建议',
-                '汇总当前数据资源，设计一份月度经营复盘框架',
-              ].map((s) => (
-                <button key={s} className="chat-suggestion" onClick={() => setInput(s)}>{s}</button>
+          <div className="cc-welcome">
+            <div className="cc-welcome-mark">{agent?.type === 'general' ? <Sparkles size={26} /> : <Bot size={26} />}</div>
+            <h1>{agent?.name || 'Agent'}</h1>
+            <p>输入一个问题，我会自主规划、调用工具并生成报告。</p>
+            <div className="cc-suggestions">
+              {SUGGESTIONS.map((s) => (
+                <button key={s} type="button" className="cc-suggestion" onClick={() => setInput(s)}>
+                  <span className="cc-prompt">❯</span>
+                  <span>{s}</span>
+                </button>
               ))}
             </div>
           </div>
         )}
 
-        {runs.map((run) => (
-          <div className="chat-run" key={run.key}>
-            <div className="chat-user-line">
-              <span className="chat-role">You</span>
-              <span className="chat-user-text">{run.input}</span>
-            </div>
-            <div className="chat-assistant-line">
-              <span className="chat-role assistant">Agent</span>
-              <div className="chat-assistant-body">
-                <div className="chat-status-line">
-                  {run.status === 'running' || run.status === 'queued' ? (
-                    <><Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> 正在推理与调用工具…</>
+        {runs.map((run) => {
+          const running = run.status === 'running' || run.status === 'queued';
+          const elapsed = run.latency_ms >= 1000
+            ? `${(run.latency_ms / 1000).toFixed(1)}s`
+            : `${run.latency_ms}ms`;
+          return (
+            <div className="cc-run" key={run.key}>
+              <div className="cc-user">
+                <span className="cc-prompt">❯</span>
+                <div className="cc-user-text">{run.input}</div>
+              </div>
+
+              <div className="cc-assistant">
+                <div className="cc-status">
+                  {running ? (
+                    <>
+                      <Loader2 size={13} className="cc-spin" />
+                      <span>正在推理与调用工具</span>
+                      <span className="cc-status-detail">
+                        {run.steps.length ? ` · 已完成 ${run.steps.length} 个阶段` : ' · 正在准备'}
+                      </span>
+                    </>
+                  ) : run.status === 'failed' ? (
+                    <><span className="cc-glyph danger">✕</span><span>执行失败</span></>
                   ) : (
-                    <><Badge status={run.status} /> {formatNumber(run.tokens)} tok · {run.latency_ms} ms{run.taskId && ` · 任务 ${run.taskId.slice(0, 8)}`}</>
+                    <>
+                      <Check size={14} className="cc-check" />
+                      <span>执行完成</span>
+                      <span className="cc-status-detail">
+                        {` · ${run.steps.length} 个阶段 · ${run.tokens.toLocaleString()} tok · ${elapsed}`}
+                        {run.taskId && ` · #${run.taskId.slice(0, 8)}`}
+                      </span>
+                    </>
                   )}
                 </div>
-                <StageTrace steps={run.steps} activeStepId={run.status === 'running' ? run.steps[run.steps.length - 1]?.id : null} />
-                {run.error && <div className="alert error" style={{ marginTop: 10 }}>{run.error}</div>}
+
+                <StageTrace
+                  steps={run.steps}
+                  activeStepId={running ? run.steps[run.steps.length - 1]?.id : null}
+                />
+
+                {run.error && <div className="cc-error">{run.error}</div>}
+
                 {run.report && (
-                  <div className="chat-report">
-                    <div className="chat-report-head">
-                      <strong>分析报告</strong>
-                      <button className="btn sm" onClick={() => downloadReport(run)}><Download /> 下载 Markdown</button>
+                  <div className="cc-report">
+                    <div className="cc-report-head">
+                      <span><Check size={13} className="cc-check" /> 分析报告</span>
+                      <button type="button" className="cc-link" onClick={() => downloadReport(run)}>
+                        <Download size={12} /> 下载 Markdown
+                      </button>
                     </div>
-                    <div className="report-md">{run.report}</div>
+                    <div className="cc-report-body">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{run.report}</ReactMarkdown>
+                    </div>
                   </div>
                 )}
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      <div className="chat-composer">
+      <div className="cc-composer">
+        <span className="cc-prompt cc-composer-prompt">❯</span>
         <textarea
-          className="chat-input"
+          className="cc-input"
           rows={2}
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -186,8 +221,9 @@ export function AgentChatPage() {
           placeholder={agent ? `向 ${agent.name} 提问，Enter 发送，Shift+Enter 换行…` : '请输入问题…'}
           disabled={!agent || submitting}
         />
-        <button className="btn primary chat-send" onClick={() => void send()} disabled={!agent || submitting || !input.trim()}>
-          <Send /> {submitting ? '执行中' : '发送'}
+        <button type="button" className="cc-send" onClick={() => void send()} disabled={!agent || submitting || !input.trim()}>
+          {submitting ? <Loader2 size={15} className="cc-spin" /> : <Send size={15} />}
+          {submitting ? '执行中' : '发送'}
         </button>
       </div>
     </div>

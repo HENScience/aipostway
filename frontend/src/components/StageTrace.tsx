@@ -1,19 +1,19 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Wrench } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 import type { AgentStep } from '../api/types';
 
-const PHASE_LABELS: Record<string, string> = {
-  Plan: '制定执行计划',
-  Tool: '调用工具与分析数据',
-  Reflect: '反思与证据校验',
-  Report: '生成分析报告',
+const PHASE_META: Record<string, { label: string; glyph: string; cls: string }> = {
+  Plan: { label: '制定执行计划', glyph: '✻', cls: 'think' },
+  Tool: { label: '调用工具与分析数据', glyph: '●', cls: 'tool' },
+  Reflect: { label: '反思与证据校验', glyph: '✻', cls: 'think' },
+  Report: { label: '生成分析报告', glyph: '✎', cls: 'report' },
 };
 
 export function phaseTitle(step: Pick<AgentStep, 'phase' | 'title'>) {
-  return step.title || PHASE_LABELS[step.phase] || step.phase;
+  return step.title || PHASE_META[step.phase]?.label || step.phase;
 }
 
-/** Claude Code / WorkBuddy 风格的可折叠阶段执行轨迹 */
+/** Claude Code 风格终端执行流：紧凑阶段行 + 可折叠推理/工具明细 */
 export function StageTrace({
   steps,
   activeStepId,
@@ -24,65 +24,95 @@ export function StageTrace({
   allOpenInitial?: boolean;
 }) {
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
-  const [allOpen, setAllOpen] = useState(allOpenInitial);
+  const [allOpen, setAllOpen] = useState<boolean | null>(allOpenInitial ? true : null);
+  const prevActive = useRef<string | null>(null);
 
   useEffect(() => {
     if (activeStepId) {
       setOpenMap((prev) => (prev[activeStepId] ? prev : { ...prev, [activeStepId]: true }));
+    } else if (prevActive.current) {
+      // 执行结束后自动收起明细，保持对话流清爽；点击阶段名可随时展开
+      setAllOpen(null);
+      setOpenMap({});
     }
+    prevActive.current = activeStepId ?? null;
   }, [activeStepId]);
 
+  function isOpen(id: string) {
+    return allOpen === null ? Boolean(openMap[id]) : allOpen;
+  }
+
   function toggle(id: string) {
-    setOpenMap((prev) => ({ ...prev, [id]: !prev[id] }));
+    setAllOpen(null);
+    setOpenMap((prev) => ({ ...prev, [id]: !isOpen(id) }));
   }
 
   function toggleAll() {
-    const next = !allOpen;
+    const next = !(allOpen === true);
     setAllOpen(next);
-    const map: Record<string, boolean> = {};
-    steps.forEach((s) => { map[s.id] = next; });
-    setOpenMap(map);
+    setOpenMap({});
   }
 
   if (!steps.length) {
-    return <div className="state-box">等待智能体开始推理…</div>;
+    return (
+      <div className="cc-pending">
+        <span className="cc-glyph think">✻</span>
+        <span>正在理解任务并制定执行计划…</span>
+      </div>
+    );
   }
 
+  const expanded = allOpen === true || steps.some((s) => isOpen(s.id));
+
   return (
-    <div className="stage-trace">
-      <div className="stage-toolbar">
-        <span className="stage-toolbar-title">执行轨迹 · {steps.length} 个阶段</span>
-        <button className="btn ghost sm" onClick={toggleAll}>{allOpen ? '全部折叠' : '展开明细'}</button>
+    <div className="cc-trace">
+      <div className="cc-trace-bar">
+        <span>{steps.length} 个执行阶段</span>
+        <button type="button" className="cc-link" onClick={toggleAll}>
+          {expanded ? '全部折叠' : '展开明细'}
+        </button>
       </div>
       {steps.map((s) => {
-        const isOpen = allOpen || Boolean(openMap[s.id]);
+        const meta = PHASE_META[s.phase] || { label: s.phase, glyph: '●', cls: 'tool' };
+        const open = isOpen(s.id);
+        const active = activeStepId === s.id;
         return (
-          <div className={`stage-item phase-${s.phase.toLowerCase()}`} key={s.id}>
-            <button className="stage-head" onClick={() => toggle(s.id)} aria-expanded={isOpen}>
-              <span className="stage-index">{String(s.step_no).padStart(2, '0')}</span>
-              <span className="stage-name">{phaseTitle(s)}</span>
-              <span className="stage-action"><Wrench size={11} /> {s.action}</span>
-              <span className="stage-metrics">{s.tokens} tok · {s.latency_ms} ms</span>
-              {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <div className="cc-step" key={s.id}>
+            <button
+              type="button"
+              className="cc-step-head"
+              onClick={() => toggle(s.id)}
+              aria-expanded={open}
+            >
+              <span className={`cc-glyph ${meta.cls}`}>
+                {active ? <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> : meta.glyph}
+              </span>
+              <span className="cc-step-title">{phaseTitle(s)}</span>
+              {s.action && <span className="cc-step-action">{s.action}</span>}
+              <span className="cc-step-meta">
+                {s.latency_ms > 0 && `${s.latency_ms}ms`}
+                {s.tokens > 0 && ` · ${s.tokens} tok`}
+              </span>
+              {open ? <ChevronDown size={13} className="cc-caret" /> : <ChevronRight size={13} className="cc-caret" />}
             </button>
-            {isOpen && (
-              <div className="stage-detail">
+            {open && (
+              <div className="cc-step-detail">
                 {s.thought && (
-                  <div className="stage-block">
-                    <div className="stage-label">推理内容</div>
-                    <div className="stage-text">{s.thought}</div>
+                  <div className="cc-detail-block">
+                    <div className="cc-detail-label"><span className="cc-glyph think">✻</span> Thinking</div>
+                    <div className="cc-thinking">{s.thought}</div>
                   </div>
                 )}
                 {s.action && (
-                  <div className="stage-block">
-                    <div className="stage-label">工具调用</div>
-                    <div className="stage-code-inline">{s.action}</div>
+                  <div className="cc-detail-block">
+                    <div className="cc-detail-label"><span className="cc-glyph tool">●</span> Tool call</div>
+                    <div className="cc-tool-name">{s.action}</div>
                   </div>
                 )}
                 {s.observation && (
-                  <div className="stage-block">
-                    <div className="stage-label">工具调用结果</div>
-                    <div className="stage-observation">{s.observation}</div>
+                  <div className="cc-detail-block">
+                    <div className="cc-detail-label"><span className="cc-glyph report">⎿</span> Tool result</div>
+                    <pre className="cc-tool-output">{s.observation}</pre>
                   </div>
                 )}
               </div>
