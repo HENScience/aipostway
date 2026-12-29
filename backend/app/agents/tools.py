@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.models import KbChunk, McpServer, Skill
+from app.models import AgentKnowledge, KbChunk, McpServer, Skill
 
 logger = get_logger("aipostway.agents.tools")
 
@@ -43,6 +43,7 @@ BUILTIN_TOOL_NAMES = (
     "read_file",
     "save_report",
     "search_knowledge",
+    "search_agent_knowledge",
     "get_skill_spec",
 )
 
@@ -311,7 +312,7 @@ def tool_save_report(title: str, content: str) -> str:
 # --------------------------------------------------------------------------- #
 # 知识库 / Skill / MCP 真实查询与调用
 # --------------------------------------------------------------------------- #
-async def tool_search_knowledge(db: AsyncSession, query: str, limit: int = 5) -> str:
+async def tool_search_knowledge(db: AsyncSession, query: str, limit: int = 5, agent_id: str | None = None) -> str:
     q = str(query or "").strip()
     if not q:
         raise ValueError("检索关键词不能为空")
@@ -322,12 +323,55 @@ async def tool_search_knowledge(db: AsyncSession, query: str, limit: int = 5) ->
         haystack = f"{chunk.content} {' '.join(chunk.keywords or [])}".lower()
         score = sum(1 for t in terms if t.lower() in haystack)
         if score:
-            hits.append((score, chunk))
+            hits.append((score, chunk.content[:800]))
+    if agent_id:
+        agent_rows = (
+            await db.execute(
+                select(AgentKnowledge).where(
+                    AgentKnowledge.agent_id == agent_id, AgentKnowledge.is_deleted.is_(False)
+                ).limit(200)
+            )
+        ).scalars().all()
+        for item in agent_rows:
+            title_hits = sum(2 if t.lower() in item.title.lower() else 0 for t in terms)
+            body_hits = sum(1 for t in terms if t.lower() in (item.content or "").lower())
+            score = title_hits + body_hits
+            if score:
+                hits.append((score + 1, f"[{item.title} | {item.source_type}] {item.content[:1200]}"))
     hits.sort(key=lambda x: -x[0])
     if not hits:
         return f"知识库中未检索到与「{q}」相关的内容（当前分块数：{len(rows)}）。"
     return "\n\n".join(
-        f"[命中 {score}] {c.content[:800]}" for score, c in hits[:max(1, min(10, int(limit)))]
+        f"[命中 {score}] {content}" for score, content in hits[:max(1, min(10, int(limit)))]
+    )
+
+
+async def tool_search_agent_knowledge(db: AsyncSession, agent_id: str, query: str, limit: int = 5) -> str:
+    """检索当前 Agent 专属知识（PDF/MD 报告模板与手动输入内容）。"""
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("检索关键词不能为空")
+    terms = [t for t in re.split(r"\s+|[,，、]+", q) if t][:8]
+    rows = (
+        await db.execute(
+            select(AgentKnowledge).where(
+                AgentKnowledge.agent_id == agent_id, AgentKnowledge.is_deleted.is_(False)
+            ).limit(200)
+        )
+    ).scalars().all()
+    hits = []
+    for item in rows:
+        haystack = f"{item.title} {item.content or ''}".lower()
+        score = sum(2 if t.lower() in item.title.lower() else 0 for t in terms)
+        score += sum(1 for t in terms if t.lower() in haystack)
+        if score:
+            hits.append((score, item))
+    hits.sort(key=lambda x: -x[0])
+    if not hits:
+        return f"当前 Agent 的专属知识中未检索到与「{q}」相关的内容（知识条目数：{len(rows)}）。"
+    return "\n\n".join(
+        f"[命中 {score} | {k.title} | {k.source_type}] {k.content[:1200]}"
+        for score, k in hits[:max(1, min(10, int(limit)))]
     )
 
 
@@ -455,6 +499,12 @@ def builtin_tool_schemas() -> list[dict]:
             ["query"],
         ),
         _schema(
+            "search_agent_knowledge",
+            "优先使用：检索当前 Agent 专属知识库中的 PDF/MD 报告模板与手动输入业务口径；涉及报告写作规范、指标口径时必选本工具。",
+            {"query": {"type": "string", "description": "检索关键词"}, "limit": {"type": "integer", "description": "返回条数，默认 5"}},
+            ["query"],
+        ),
+        _schema(
             "get_skill_spec",
             "查询企业已启用 Skill 的说明与规范定义。",
             {"name": {"type": "string", "description": "Skill 名称"}},
@@ -476,7 +526,8 @@ async def build_tool_registry(
         "list_files": tool_list_files,
         "read_file": tool_read_file,
         "save_report": tool_save_report,
-        "search_knowledge": lambda query, limit=5: tool_search_knowledge(db, query, limit),
+        "search_knowledge": lambda query, limit=5: tool_search_knowledge(db, query, limit, agent.id),
+        "search_agent_knowledge": lambda query, limit=5: tool_search_agent_knowledge(db, agent.id, query, limit),
         "get_skill_spec": lambda name: tool_get_skill_spec(db, name),
     }
 

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bot,
@@ -5,6 +6,8 @@ import {
   Gauge,
   KeyRound,
   LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Sliders,
   Terminal,
@@ -55,10 +58,27 @@ function titleFor(pathname: string) {
   return TITLES[pathname] || 'AIPostway';
 }
 
+const COLLAPSE_KEY = 'aipostway.sidebar.collapsed';
+
 export function Layout({ user, onLogout }: { user: { display_name: string; email: string }; onLogout: () => void }) {
   const loc = useLocation();
   const navigate = useNavigate();
   const toast = useToast();
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(COLLAPSE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
+    } catch {
+      /* 忽略隐私模式存储限制 */
+    }
+  }, [collapsed]);
 
   async function handleLogout() {
     try {
@@ -73,35 +93,48 @@ export function Layout({ user, onLogout }: { user: { display_name: string; email
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand-row">
+    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
+      <aside className="sidebar" aria-label="主导航">
+        <div className={`brand-row ${collapsed ? 'centered' : ''}`}>
           <div className="brand-mark">A</div>
-          <div className="brand-name">AIPostway</div>
+          {!collapsed && <div className="brand-name">AIPostway</div>}
+          <button
+            type="button"
+            className="sidebar-toggle"
+            title={collapsed ? '展开左侧导航' : '缩进为图标导航（宽屏内容）'}
+            aria-label={collapsed ? '展开左侧导航' : '缩进为图标导航'}
+            onClick={() => setCollapsed((v) => !v)}
+          >
+            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </button>
         </div>
         {NAV_GROUPS.map((g) => (
           <div key={g.label}>
-            <div className="nav-group-label">{g.label}</div>
+            {!collapsed && <div className="nav-group-label">{g.label}</div>}
+            {collapsed && <div className="nav-rail-divider" />}
             {g.items.map(({ to, label, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}
-                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+                title={label}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} ${collapsed ? 'icon-only' : ''}`}
               >
                 <Icon />
-                <span>{label}</span>
+                {!collapsed && <span>{label}</span>}
               </NavLink>
             ))}
           </div>
         ))}
-        <div className="sidebar-footer">
-          <div className="avatar">{user.display_name.slice(0, 1) || 'A'}</div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ color: '#E6ECF7', fontWeight: 600 }}>{user.display_name}</div>
-            <div style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              科技集团 · 生产环境
+        <div className={`sidebar-footer ${collapsed ? 'centered' : ''}`}>
+          <div className="avatar" title={user.display_name}>{user.display_name.slice(0, 1) || 'A'}</div>
+          {!collapsed && (
+            <div style={{ minWidth: 0 }}>
+              <div style={{ color: '#E6ECF7', fontWeight: 600 }}>{user.display_name}</div>
+              <div style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                科技集团 · 生产环境
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </aside>
       <div className="main-column">

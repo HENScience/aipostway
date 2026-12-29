@@ -5,14 +5,15 @@ import json
 import re
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.data_service import AgentDataService
 from app.agents.repository import AgentsRepository
 from app.agents.schemas import (
     AgentCreate, AgentOut, AgentResourceCreate, AgentUpdate,
-    SessionCreate, SessionUpdate, TaskCreate,
+    KnowledgeCreate, KnowledgeUpdate, SessionCreate, SessionUpdate, TaskCreate,
 )
 from app.agents.service import AgentsService
 from app.core.database import SessionLocal, get_db
@@ -70,7 +71,47 @@ async def add_resource(agent_id: str, body: AgentResourceCreate, p: Principal = 
 
 @router.get("/{agent_id}/resources")
 async def list_resources(agent_id: str, p: Principal = Depends(require_permission("agent:read")), db: AsyncSession = Depends(get_db)):
-    return await _svc(db).list_resources(agent_id, p)
+    rows = await _svc(db).list_resources(agent_id, p)
+    return [AgentDataService._serialize_resource(r) if (r.meta_json or {}).get("format") else {
+        "id": r.id, "agent_id": r.agent_id, "resource_type": r.resource_type,
+        "name": r.name, "uri": r.uri, "rows": 0, "columns": 0, "fields": [],
+        "format": "", "sheet": "", "numeric_stats": {}, "preview": "", "created_at": r.created_at.isoformat(),
+    } for r in rows]
+
+
+@router.post("/{agent_id}/resources/upload", status_code=201)
+async def upload_resource(agent_id: str, file: UploadFile = File(...), p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    return await AgentDataService(db).upload_resource(agent_id, file, p)
+
+
+@router.delete("/{agent_id}/resources/{resource_id}", status_code=204)
+async def delete_resource(agent_id: str, resource_id: str, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    await AgentDataService(db).delete_resource(agent_id, resource_id, p)
+
+
+@router.get("/{agent_id}/knowledge")
+async def list_knowledge(agent_id: str, p: Principal = Depends(require_permission("agent:read")), db: AsyncSession = Depends(get_db)):
+    return await AgentDataService(db).list_knowledge(agent_id, p)
+
+
+@router.post("/{agent_id}/knowledge", status_code=201)
+async def add_knowledge(agent_id: str, body: KnowledgeCreate, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    return await AgentDataService(db).add_manual_knowledge(agent_id, body.title, body.content, p)
+
+
+@router.post("/{agent_id}/knowledge/upload", status_code=201)
+async def upload_knowledge(agent_id: str, file: UploadFile = File(...), p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    return await AgentDataService(db).upload_knowledge(agent_id, file, p)
+
+
+@router.patch("/{agent_id}/knowledge/{item_id}")
+async def update_knowledge(agent_id: str, item_id: str, body: KnowledgeUpdate, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    return await AgentDataService(db).update_knowledge(agent_id, item_id, body.title or "", body.content or "", p)
+
+
+@router.delete("/{agent_id}/knowledge/{item_id}", status_code=204)
+async def delete_knowledge(agent_id: str, item_id: str, p: Principal = Depends(require_permission("agent:create")), db: AsyncSession = Depends(get_db)):
+    await AgentDataService(db).delete_knowledge(agent_id, item_id, p)
 
 
 @router.get("/{agent_id}/sessions")

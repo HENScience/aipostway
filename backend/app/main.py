@@ -26,6 +26,7 @@ from app.core.redis import cache
 from app.gateway.router import router as gateway_router
 from app.knowledge.router import router as knowledge_router
 from app.models_config.router import router as models_router
+from app.share.router import router as share_router
 from app.stats.router import router as stats_router
 
 logger = get_logger("aipostway.main")
@@ -132,7 +133,7 @@ def create_app() -> FastAPI:
 
     for r in (
         auth_router, admin_router, models_router, gateway_router,
-        agents_router, audit_router, stats_router, capabilities_router, knowledge_router,
+        agents_router, audit_router, stats_router, capabilities_router, knowledge_router, share_router,
     ):
         app.include_router(r, prefix=s.api_prefix)
     return app

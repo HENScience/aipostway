@@ -102,9 +102,48 @@ export interface Agent {
 
 export interface AgentResource {
   id: string;
+  agent_id?: string;
   resource_type: 'file' | 'db';
   name: string;
   uri: string;
+  rows?: number;
+  columns?: number;
+  fields?: string[];
+  format?: string;
+  sheet?: string;
+  numeric_stats?: Record<string, Record<string, number>>;
+  preview?: string;
+  size?: number;
+  created_at?: string;
+}
+
+export interface AgentKnowledge {
+  id: string;
+  agent_id: string;
+  title: string;
+  source_type: 'pdf' | 'md' | 'manual';
+  source_file: string | null;
+  content: string;
+  chunk_count: number;
+  chars: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShareResult {
+  token: string;
+  url: string;
+  expires_at: string;
+}
+
+export interface SharedReport {
+  task_id: string;
+  agent_name: string;
+  input_text: string;
+  markdown: string;
+  tokens: number;
+  created_at: string;
+  expires_at: string;
 }
 
 export interface AgentStep {

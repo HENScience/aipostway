@@ -25,6 +25,9 @@ dependencies = [
     "langgraph-prebuilt==0.2.3",
     "orjson==3.10.18",
     "minio==7.2.15",
+    "openpyxl==3.1.5",
+    "xlrd==2.0.2",
+    "pypdf==5.4.0",
 ]
 
 [dependency-groups]

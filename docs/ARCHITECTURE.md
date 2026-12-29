@@ -233,7 +233,9 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 | `apps` | name, org_id, rate_limit_rpm, token_quota | 调用方应用 |
 | `gateway_call_log` | request_id, org_id, app_id, user_id, model_id, prompt_tokens, completion_tokens, cost, latency_ms, status, error_code | 计量与审计 |
 | `agents` | type(general/custom), name, description, model_id, system_prompt, config_json, status | Agent 定义 |
-| `agent_resources` | agent_id, resource_type(file/db), uri, meta_json | 自定义 Agent 数据/库表 |
+| `agent_resources` | agent_id, resource_type(file/db), uri, meta_json | 自定义 Agent 数据/库表；upload 接口真实解析 Excel/CSV 统计 |
+| `agent_knowledge` | agent_id, title, source_type(pdf/md/manual), content, chunk_count, meta_json | Agent 专属知识模板与手动条目，供 `search_agent_knowledge` 检索 |
+| `report_shares` | task_id, token, expires_at, revoked | 审计报告公开只读分享令牌（7 天有效） |
 | `agent_tasks` | agent_id, status, input_json, output_doc_path, tokens, latency_ms, error | 任务 |
 | `agent_steps` | task_id, step_no, thought, action, observation, tokens, latency_ms | 执行轨迹 |
 | `mcp_servers` | name, transport, endpoint, status, tools_json | MCP Server |

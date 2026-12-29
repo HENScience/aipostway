@@ -15,6 +15,7 @@ import { DeveloperPage } from './pages/Developer';
 import { KnowledgePage } from './pages/Knowledge';
 import { LoginPage } from './pages/Login';
 import { ModelsPage } from './pages/Models';
+import { SharedReportPage } from './pages/SharedReportPage';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -76,6 +77,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage onLogin={handleLogin} />} />
+      <Route path="/share/:token" element={<SharedReportPage />} />
       <Route element={protectedElement}>
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/models" element={<ModelsPage />} />

@@ -181,6 +181,30 @@ class AgentResource(Base, TimestampMixin):
     meta_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
 
+class AgentKnowledge(Base, TimestampMixin):
+    """Agent 专属知识：PDF/MD 报告模板导入或手动输入，供推理检索。"""
+    __tablename__ = "agent_knowledge"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(24), default="manual", nullable=False)  # pdf|md|manual
+    source_file: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    content: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    meta_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class ReportShare(Base, TimestampMixin):
+    """审计报告公开只读分享令牌。"""
+    __tablename__ = "report_shares"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    task_id: Mapped[str] = mapped_column(String(36), ForeignKey("agent_tasks.id"), index=True, nullable=False)
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class AgentSession(Base, TimestampMixin):
     """Agent 会话：承载短期上下文（历史问答）与长期记忆（压缩摘要）。"""
     __tablename__ = "agent_sessions"

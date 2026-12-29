@@ -53,6 +53,10 @@ const ENDPOINTS = [
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}', desc: '查询任务状态与步骤轨迹', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/audit/tasks/{task_id}/report', desc: '下载任务结果文档', tag: '审计' },
   { method: 'DELETE', path: '/api/v1/audit/tasks/{task_id}', desc: '删除审计任务及轨迹与报告', tag: '审计' },
+  { method: 'POST', path: '/api/v1/audit/tasks/{task_id}/share', desc: '创建/获取报告公开只读分享链接', tag: '审计' },
+  { method: 'GET', path: '/api/v1/share/{token}', desc: '免登录查看分享的 Markdown 报告', tag: '审计' },
+  { method: 'POST', path: '/api/v1/agents/{agent_id}/resources/upload', desc: '上传并解析 Excel / CSV 数据文件', tag: 'Agent 运行' },
+  { method: 'POST', path: '/api/v1/agents/{agent_id}/knowledge/upload', desc: '导入 PDF / MD 报告模板为 Agent 知识', tag: 'Agent 运行' },
   { method: 'GET', path: '/api/v1/stats/overview', desc: '查询仪表盘统计数据', tag: '统计' },
   { method: 'GET', path: '/api/v1/gateway/logs', desc: '查询模型调用日志', tag: '审计' },
 ];

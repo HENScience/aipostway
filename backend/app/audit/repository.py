@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Agent, AgentStep, AgentTask
+from app.models import Agent, AgentStep, AgentTask, ReportShare
 
 
 class AuditRepository:
@@ -105,5 +105,6 @@ class AuditRepository:
 
     async def delete_task(self, task: AgentTask) -> None:
         await self.db.execute(delete(AgentStep).where(AgentStep.task_id == task.id))
+        await self.db.execute(delete(ReportShare).where(ReportShare.task_id == task.id))
         await self.db.delete(task)
         await self.db.commit()

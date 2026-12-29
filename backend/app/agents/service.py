@@ -235,7 +235,7 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
         try:
             tool_schemas, tool_executors = await build_tool_registry(db, agent, resources)
             resource_dicts = [
-                {"resource_type": r.resource_type, "name": r.name, "uri": r.uri}
+                {"resource_type": r.resource_type, "name": r.name, "uri": r.uri, "meta_json": r.meta_json or {}}
                 for r in resources
             ]
             system_prompt = _system_instruction({

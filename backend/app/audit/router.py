@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import secrets
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.repository import AuditRepository
 from app.audit.service import AuditService
 from app.core.database import get_db
+from app.core.errors import ForbiddenError, NotFoundError
+from app.models import AgentTask, ReportShare
 from app.shared.deps import Principal, require_permission
 
 router = APIRouter(prefix="/audit", tags=["审计"])
@@ -61,6 +67,55 @@ async def get_task(task_id: str, p: Principal = Depends(require_permission("audi
 async def download_report(task_id: str, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
     filename, content = await _svc(db).get_report(task_id, p)
     return PlainTextResponse(content, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/tasks/{task_id}/share")
+async def create_share(task_id: str, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
+    task = await db.get(AgentTask, task_id)
+    if not task:
+        raise NotFoundError("任务不存在")
+    if not p.is_super_admin and task.org_id != p.org_id:
+        raise ForbiddenError("无权分享其他组织的报告")
+    if not task.output_doc_path:
+        raise NotFoundError("该任务暂无报告文件")
+    now = datetime.now(timezone.utc)
+    active = (
+        await db.execute(
+            select(ReportShare).where(
+                ReportShare.task_id == task_id,
+                ReportShare.revoked.is_(False),
+                ReportShare.is_deleted.is_(False),
+                ReportShare.expires_at > now,
+            )
+        )
+    ).scalars().first()
+    if active:
+        token = active.token
+        expires_at = active.expires_at
+    else:
+        token = secrets.token_urlsafe(18)
+        expires_at = now + timedelta(days=7)
+        db.add(ReportShare(
+            task_id=task_id,
+            token=token,
+            created_by=p.user_id,
+            expires_at=expires_at,
+        ))
+        await db.commit()
+    return {"token": token, "url": f"/share/{token}", "expires_at": expires_at.isoformat()}
+
+
+@router.delete("/tasks/{task_id}/share", status_code=204)
+async def revoke_share(task_id: str, p: Principal = Depends(require_permission("audit:read")), db: AsyncSession = Depends(get_db)):
+    task = await db.get(AgentTask, task_id)
+    if not task:
+        raise NotFoundError("任务不存在")
+    if not p.is_super_admin and task.org_id != p.org_id:
+        raise ForbiddenError("无权撤销其他组织的分享")
+    rows = (await db.execute(select(ReportShare).where(ReportShare.task_id == task_id))).scalars().all()
+    for row in rows:
+        row.revoked = True
+    await db.commit()
 
 
 @router.delete("/tasks/{task_id}")

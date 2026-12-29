@@ -48,8 +48,17 @@ def _system_instruction(state: AgentState) -> str:
         "工作风格参考 Claude Code：简短说明当前意图，逐步调用工具，基于真实结果给出清晰、结构化的最终答复（Markdown）。",
     ]
     if state["resources"]:
-        res = "; ".join(f"{r['name']}({r['resource_type']}:{r['uri']})" for r in state["resources"])
-        parts.append(f"已授权数据资源：{res}；读取时先用 list_files 查看路径，再用 read_file / analyze_text 分析。")
+        res = []
+        for r in state["resources"]:
+            meta = r.get("meta_json") or {}
+            detail = ""
+            if meta.get("rows") is not None:
+                detail = f"，{meta['rows']} 行 × {meta.get('columns', 0)} 列，字段 {meta.get('fields', [])}"
+            res.append(f"{r['name']}({r['resource_type']}:{r['uri']}{detail})")
+        parts.append(
+            "已授权数据资源：" + "; ".join(res)
+            + "；读取时先用 list_files 查看路径，再用 read_file / analyze_text 分析真实数据。"
+        )
     return "\n".join(parts)
 
 

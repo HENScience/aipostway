@@ -23,6 +23,16 @@ class AgentUpdate(BaseModel):
     config_json: dict[str, Any] | None = None
 
 
+class KnowledgeCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1, max_length=100000)
+
+
+class KnowledgeUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+    content: str | None = Field(default=None, max_length=100000)
+
+
 class AgentResourceCreate(BaseModel):
     resource_type: str = Field(pattern="^(file|db)$")
     name: str = Field(min_length=1, max_length=128)
