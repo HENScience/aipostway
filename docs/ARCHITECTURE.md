@@ -178,8 +178,13 @@ stateDiagram-v2
 - **真实工具集**：`calculator`（AST 安全求值）、`analyze_text`（CSV/JSON/文本统计与 3σ 异常检测）、`http_get`（SSRF 防护）、`list_files` / `read_file`（工作区路径越界防护）、`save_report`、`search_knowledge`、`get_skill_spec` 及已注册 MCP Server 的 `tools/call`。
 - **通用 Agent**：自主分析用户输入 → 按需调用真实工具获取证据 → 基于真实结果输出结构化 Markdown 报告。
 - **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
+- **本地代码沙箱**（`app/agents/sandbox.py`）：任务专属目录 `storage/sandbox/{task_id}/`；优先 bubblewrap 命名空间，回退 Landlock 内核文件/网络隔离（ABI >= 4）；叠加 uid/gid 10001 降权、no_new_privs、rlimit、超时熔断与命令黑名单；报告链接统一通过 `GET /api/v1/audit/tasks/{task_id}/report` 访问（URL 不暴露存储后端）。
 - **状态持久化**：LangGraph Checkpointer 写入数据库，支持断点续跑与全过程回放；每一步的 `thought / action / observation / tokens / latency` 写入 `agent_step` 表供审计。
-- **长任务执行与流式输出**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端订阅 SSE `GET /api/v1/agents/tasks/{task_id}/stream` 按阶段增量接收 `status / step / done` 事件（`title / thought / action / observation / tokens / latency_ms`）。SSE 端点直接增量读取数据库，兼容本地内存模式与 Docker 独立 worker 进程，不依赖进程内事件总线；审计查询 `GET /api/v1/audit/tasks?agent_id=...` 支持按 Agent 过滤历史任务。
+- **长任务执行与流式输出**：POST `/api/v1/agents/tasks` 创建任务立即返回 `task_id`（202），由独立 Worker 异步执行；前端订阅 SSE `GET /api/v1/agents/tasks/{task_id}/stream` 按阶段增量接收 `status / step / done` 事件（`title / thought / action / observation / tokens / latency_ms / status / round / tool_name`）。步骤原地从 `running` 更新为 `done/error` 时会按内容签名再次推送增量更新，`done` 事件回传完整终态步骤，避免报告已生成但轨迹仍显示「执行中」。SSE 端点直接增量读取数据库，兼容本地内存模式与 Docker 独立 worker 进程，不依赖进程内事件总线；审计查询 `GET /api/v1/audit/tasks?agent_id=...` 支持按 Agent 过滤历史任务。
+- **失败任务重试与递归上限**：`POST /api/v1/agents/tasks` 支持 `retry_of_task_id`，仅允许重试同会话内 `failed` 任务；`memory._retry_cutoff` 沿重试链回溯到最初的失败任务，将其创建时间作为历史问答上下文截止时间，避免中间失败重试时把后续轮次当作前置上下文。LangGraph `ainvoke` 传入 `config.recursion_limit = max(50, (max_steps + 3) * 2 + 10)`，每轮推理占 2 个图节点；`GraphRecursionError` 捕获后转为中文提示并计入审计失败记录。
+- **报告文件别名链接**：所有报告签名 URL（`/api/v1/audit/tasks/{id}/report?sig=...` 与 `/api/v1/audit/reports/file/{filename}?sig=...`）在最终答复、工具轨迹与审计详情中统一显示为「报告文件链接」别名（`sanitize_report_markdown` 压缩 Markdown 链接标签，前端 `ReportMarkdown`/`renderLinkedText` 强制别名渲染），点击仍打开带签名的真实文件；报告文档正文由 `strip_report_self_links` 剥离指向当前文档自身的链接与目录路径，平台在答复区外单独提供报告文件链接。
+- **报告文件签名链接**：`create_report_link_token` 生成绑定 `task_id`、2 小时有效的 HMAC JWT 签名（`type=report_link`），报告 URL 形如 `/api/v1/audit/tasks/{task_id}/report?sig=...`；`_report_principal` 校验签名后授予该文件的只读访问，供浏览器新标签页打开/下载，避免内存态 Access Token 丢失导致 UNAUTHORIZED。历史轨迹与工具输出中的 `reports/xxx.md` 路径由 `sanitize_report_paths` / `sanitize_report_markdown` 统一改写为绑定文件名的签名链接 `/api/v1/audit/reports/file/{filename}?sig=...`（`create_report_file_token` / `decode_report_file_token`），`list_files` 与 `read_file` 对报告目录直接返回 `file_url`，系统提示词禁止最终答复输出目录路径。
+- **模型输出清洗与文本工具调用兼容**（`app/core/text_clean.py`）：兼容不返回标准 `tool_calls` 的 OpenAI 兼容模型，把正文中 `<tool_call>NAME<param_key>k</param_key><param_value>v</param_value></tool_call>` 解析为真实工具调用并重新进入 ReAct 循环；清除 `@image#N:`、`@long-text:`、`<long_text_quote>` 等泄漏控制符；若最终答复仍含未解析标记或超长原始 URL 列表，自动注入纠错提示继续推理，收束阶段仅基于真实工具观测生成结论。`http_get` 按 `Content-Type`/`<meta charset>` 解码 GBK/GB18030，JSON 保留原始结构，URL 超过 2000 字符或上游断连时返回可执行的中文提示。
 
 ### 4.3 MCP 与 Skill 能力
 
@@ -229,7 +234,7 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 | `api_keys` | name, key_hash, prefix, scopes, quota, expires_at | 面向调用方的 API Key |
 | `providers` | name, base_url, protocol, status, config_json | 模型厂商 |
 | `provider_keys` | provider_id, encrypted_key, status, fail_count, cooling_until | 厂商多 Key 池 |
-| `model_catalog` | provider_id, model_name, display_name, context_length, max_output_tokens, input_price, output_price, enabled | 模型目录；`max_output_tokens` 控制单次输出/报告上限 |
+| `model_catalog` | provider_id, model_name, display_name, context_length, max_output_tokens, context_source, output_source, input_price, output_price, enabled | 模型目录；长度按上游元数据/内置规格/默认值探测并记录来源，`max_output_tokens` 控制单次输出/报告上限 |
 | `apps` | name, org_id, rate_limit_rpm, token_quota | 调用方应用 |
 | `gateway_call_log` | request_id, org_id, app_id, user_id, model_id, prompt_tokens, completion_tokens, cost, latency_ms, status, error_code | 计量与审计 |
 | `agents` | type(general/custom), name, description, model_id, system_prompt, config_json, status | Agent 定义 |
@@ -237,7 +242,7 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 | `agent_knowledge` | agent_id, title, source_type(pdf/md/manual), content, chunk_count, meta_json | Agent 专属知识模板与手动条目，供 `search_agent_knowledge` 检索 |
 | `report_shares` | task_id, token, expires_at, revoked | 审计报告公开只读分享令牌（7 天有效） |
 | `agent_tasks` | agent_id, status, input_json, output_doc_path, tokens, latency_ms, error | 任务 |
-| `agent_steps` | task_id, step_no, thought, action, observation, tokens, latency_ms | 执行轨迹 |
+| `agent_steps` | task_id, step_no, phase, status, round, tool_name, title, thought, action, observation, tokens, latency_ms | 实时执行轨迹（running/done/error + 动态标题） |
 | `mcp_servers` | name, transport, endpoint, status, tools_json | MCP Server |
 | `skills` | name, version, description, package_path, schema_json | Skill |
 | `knowledge_bases` | name, description, embedding_model_id, status | 知识库 |

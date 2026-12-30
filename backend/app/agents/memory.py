@@ -45,7 +45,7 @@ async def _context_budget(db: AsyncSession, model_name: str) -> int:
             select(ModelCatalog.context_length).where(ModelCatalog.model_name == model_name)
         )
     ).scalars().first()
-    ctx = int(row or 8192)
+    ctx = int(row or get_settings().default_context_length)
     return min(max(2500, int(ctx * 0.3)), 6000)
 
 
@@ -124,6 +124,24 @@ async def touch_session(db: AsyncSession, session: AgentSession) -> None:
     await db.commit()
 
 
+async def _retry_cutoff(db: AsyncSession, task: AgentTask) -> datetime | None:
+    """沿 retry_of_task_id 链回溯到最初的失败任务，返回其创建时间作为上下文截止时间。"""
+    current_id = task.retry_of_task_id
+    seen: set[str] = {task.id}
+    for _ in range(16):
+        if not current_id or current_id in seen:
+            return None
+        seen.add(current_id)
+        original = await db.get(AgentTask, current_id)
+        if not original:
+            return None
+        if original.retry_of_task_id:
+            current_id = original.retry_of_task_id
+        else:
+            return original.created_at
+    return None
+
+
 async def build_context_messages(
     db: AsyncSession,
     session: AgentSession,
@@ -137,21 +155,18 @@ async def build_context_messages(
 
     历史工具结果一律不进入返回的消息列表；本次执行时由 graph.tool_node 追加真实工具消息。
     """
+    stmt = select(AgentTask).where(
+        AgentTask.session_id == session.id,
+        AgentTask.id != task.id,
+        AgentTask.status == "succeeded",
+        AgentTask.output_text.is_not(None),
+    )
+    cutoff = await _retry_cutoff(db, task)
+    if cutoff is not None:
+        # 从中间失败任务重试时，只沿用失败之前的历史问答，避免把后续轮次当作前置上下文
+        stmt = stmt.where(AgentTask.created_at < cutoff)
     history = list(
-        (
-            await db.execute(
-                select(AgentTask)
-                .where(
-                    AgentTask.session_id == session.id,
-                    AgentTask.id != task.id,
-                    AgentTask.status == "succeeded",
-                    AgentTask.output_text.is_not(None),
-                )
-                .order_by(AgentTask.created_at, AgentTask.id)
-            )
-        )
-        .scalars()
-        .all()
+        (await db.execute(stmt.order_by(AgentTask.created_at, AgentTask.id))).scalars().all()
     )
     compressed = min(max(int(session.compressed_task_count or 0), 0), len(history))
     recent = history[compressed:]

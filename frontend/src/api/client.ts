@@ -123,6 +123,15 @@ export async function apiText(path: string): Promise<string> {
   return res.text();
 }
 
+/** 报告文件链接：带 sig 签名时正确追加 inline 参数 */
+export function withInline(url: string): string {
+  return url.includes('?') ? `${url}&inline=1` : `${url}?inline=1`;
+}
+
+export function reportFileUrl(taskId: string, reportUrl?: string | null): string {
+  return reportUrl || `/api/v1/audit/tasks/${taskId}/report`;
+}
+
 export const get = <T>(path: string) => api<T>(path);
 export const post = <T>(path: string, body?: unknown) =>
   api<T>(path, {

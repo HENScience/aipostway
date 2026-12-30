@@ -6,18 +6,21 @@ import time
 import uuid
 from pathlib import Path
 
+from langgraph.errors import GraphRecursionError
 from sqlalchemy import select
 
 from app.agents.graph import _system_instruction, build_agent_graph
 from app.agents.memory import auto_title_session, build_context_messages, ensure_session, touch_session
 from app.agents.repository import AgentsRepository
 from app.agents.tools import build_tool_registry
+from app.audit.service import sanitize_report_markdown, strip_report_self_links
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
 from app.core.redis import STREAM_TASKS, cache
 from app.core.storage import get_report_storage
+from app.core.text_clean import sanitize_model_text
 from app.gateway.repository import GatewayRepository
 from app.gateway.service import GatewayService
 from app.models import Agent, AgentResource, AgentStep, AgentTask, ModelCatalog
@@ -141,6 +144,12 @@ class AgentsService:
             raise ForbiddenError("无权访问其他组织的 Agent")
         session = await ensure_session(self.repo.db, principal, agent_id, session_id)
         await touch_session(self.repo.db, session)
+        if retry_of_task_id:
+            original = await self.repo.get_task(retry_of_task_id)
+            if not original or original.agent_id != agent_id or original.session_id != session.id:
+                raise ValidationError("重试的原任务不存在或不属于当前会话")
+            if original.status != "failed":
+                raise ValidationError("仅支持从失败的任务进行重试")
         task = AgentTask(
             org_id=principal.org_id,
             agent_id=agent_id,
@@ -218,22 +227,54 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
         task.status = "running"
         await db.commit()
 
-        async def on_step(step_no: int, phase: str, thought: str, action: str, observation: str, tokens: int, latency_ms: int):
-            await repo.append_step(
-                AgentStep(
-                    task_id=task.id,
-                    step_no=step_no,
-                    phase=phase,
-                    thought=thought,
-                    action=action,
-                    observation=observation,
-                    tokens=tokens,
-                    latency_ms=latency_ms,
-                )
+        async def on_step(
+            step_no: int, phase: str, thought: str, action: str, observation: str,
+            tokens: int, latency_ms: int, *,
+            step_id: str | None = None, status: str = "done",
+            round: int = 0, tool_name: str = "", title: str = "",
+        ) -> str:
+            """实时落盘执行轨迹：进行中先创建 running 记录，完成后原地更新，SSE 增量推送。"""
+            if step_id:
+                row = await repo.db.get(AgentStep, step_id)
+                if row:
+                    row.phase = phase
+                    row.status = status
+                    row.round = round
+                    if tool_name:
+                        row.tool_name = tool_name
+                    if title:
+                        row.title = title
+                    if thought:
+                        row.thought = thought
+                    if action:
+                        row.action = action
+                    if observation:
+                        row.observation = observation
+                    if tokens:
+                        row.tokens = tokens
+                    if latency_ms:
+                        row.latency_ms = latency_ms
+                    await repo.db.commit()
+                    return row.id
+            step = AgentStep(
+                task_id=task.id,
+                step_no=step_no,
+                phase=phase,
+                status=status,
+                round=round,
+                tool_name=tool_name,
+                title=title,
+                thought=thought,
+                action=action,
+                observation=observation,
+                tokens=tokens,
+                latency_ms=latency_ms,
             )
+            await repo.append_step(step)
+            return step.id
 
         try:
-            tool_schemas, tool_executors = await build_tool_registry(db, agent, resources)
+            tool_schemas, tool_executors = await build_tool_registry(db, agent, resources, task.id)
             resource_dicts = [
                 {"resource_type": r.resource_type, "name": r.name, "uri": r.uri, "meta_json": r.meta_json or {}}
                 for r in resources
@@ -283,12 +324,19 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
                 "tokens": 0,
                 "last_tool_calls": [],
                 "has_tool_calls": False,
+                "need_correction": False,
                 "principal": eff_principal,
                 "gateway": gateway,
                 "on_step": on_step,
             }
-            result = await build_agent_graph().ainvoke(state)
-            report = result["report"]
+            # 每轮推理 = reason_step + tool_step 两个图节点；按 Agent 最大执行步骤数放宽递归上限
+            recursion_limit = max(50, (int(state["max_steps"]) + 3) * 2 + 10)
+            result = await build_agent_graph().ainvoke(
+                state, config={"recursion_limit": recursion_limit}
+            )
+            report = strip_report_self_links(
+                sanitize_report_markdown(sanitize_model_text(result["report"]))
+            ) or ""
             storage = Path(get_settings().storage_dir) / "reports"
             storage.mkdir(parents=True, exist_ok=True)
             doc_path = storage / f"{task.id}.md"
@@ -310,6 +358,12 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
                 db, session, task.input_text, report, gateway, eff_principal, agent.model_name
             )
             logger.info("agent_task_succeeded", extra={"event": "task_done", "task_id": task.id})
+        except GraphRecursionError as exc:
+            task.status = "failed"
+            task.error_message = "任务推理轮次超出图递归上限，请调大 Agent「最大执行步骤数」或简化问题后重试"
+            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            await db.commit()
+            logger.warning("agent_task_recursion_limit", extra={"event": "task_failed", "task_id": task.id, "error": str(exc)[:300]})
         except Exception as exc:
             task.status = "failed"
             task.error_message = str(exc)[:500]

@@ -16,6 +16,7 @@ from app.agents.schemas import (
     KnowledgeCreate, KnowledgeUpdate, SessionCreate, SessionUpdate, TaskCreate,
 )
 from app.agents.service import AgentsService
+from app.audit.service import report_file_url, sanitize_report_markdown, sanitize_report_paths
 from app.core.database import SessionLocal, get_db
 from app.core.errors import ForbiddenError, NotFoundError
 from app.shared.deps import Principal, require_permission
@@ -29,9 +30,29 @@ PHASE_TITLES = {
 }
 
 
-def _step_title(phase: str, action: str) -> str:
-    """工具步骤直接以真实工具名作为标题，避免固定阶段名带来的死板感。"""
-    if phase == "Tool":
+def _report_url(task) -> str | None:
+    return report_file_url(task.id) if task.output_doc_path else None
+
+
+def _step_dict(s) -> dict:
+    return {
+        "id": s.id, "step_no": s.step_no, "phase": s.phase,
+        "status": s.status, "round": s.round, "tool_name": s.tool_name,
+        "title": sanitize_report_paths(_step_title(s.phase, s.action, s.title, s.tool_name)),
+        "thought": sanitize_report_paths(s.thought),
+        "action": sanitize_report_paths(s.action),
+        "observation": sanitize_report_paths(s.observation),
+        "tokens": s.tokens, "latency_ms": s.latency_ms,
+    }
+
+
+def _step_title(phase: str, action: str, title: str = "", tool_name: str = "") -> str:
+    """优先使用执行时动态生成的标题，其次按真实工具名生成，避免固定阶段名带来的死板感。"""
+    if title:
+        return title
+    if tool_name:
+        return tool_name
+    if phase in ("Tool", "Action"):
         match = re.match(r"^([A-Za-z0-9_]+)", action or "")
         if match:
             return match.group(1)
@@ -197,22 +218,14 @@ async def list_session_tasks(
             "session_id": t.session_id,
             "status": t.status,
             "input_text": t.input_text,
-            "output_text": t.output_text,
+            "output_text": sanitize_report_markdown(t.output_text),
             "tokens": t.tokens,
             "latency_ms": t.latency_ms,
             "error_message": t.error_message,
             "retry_of_task_id": t.retry_of_task_id,
-            "report_storage": "minio" if (t.output_doc_path or "").startswith("minio://") else "local",
+            "report_url": _report_url(t),
             "created_at": t.created_at.isoformat(),
-            "steps": [
-                {
-                    "id": s.id, "step_no": s.step_no, "phase": s.phase,
-                    "title": _step_title(s.phase, s.action),
-                    "thought": s.thought, "action": s.action, "observation": s.observation,
-                    "tokens": s.tokens, "latency_ms": s.latency_ms,
-                }
-                for s in steps
-            ],
+            "steps": [_step_dict(s) for s in steps],
         })
     return result
 
@@ -247,7 +260,8 @@ async def stream_task(
         raise ForbiddenError("无权访问其他组织的任务")
 
     async def event_generator():
-        seen: set[str] = set()
+        # 步骤在运行过程中会原地从 running 更新为 done/error，按内容签名推送增量更新
+        seen: dict[str, tuple] = {}
         last_status: str | None = None
         started = time.monotonic()
         last_beat = started
@@ -261,31 +275,26 @@ async def stream_task(
                 if current.status != last_status:
                     last_status = current.status
                     yield f"event: status\ndata: {json.dumps({'status': current.status}, ensure_ascii=False)}\n\n"
-                for step in await repo.list_steps(task_id):
-                    if step.id in seen:
+                steps = await repo.list_steps(task_id)
+                for step in steps:
+                    signature = (
+                        step.status, step.phase, step.round, step.tool_name, step.title,
+                        step.thought, step.action, step.observation, step.tokens, step.latency_ms,
+                    )
+                    if seen.get(step.id) == signature:
                         continue
-                    seen.add(step.id)
-                    payload = {
-                        "id": step.id,
-                        "step_no": step.step_no,
-                        "phase": step.phase,
-                        "title": _step_title(step.phase, step.action),
-                        "thought": step.thought,
-                        "action": step.action,
-                        "observation": step.observation,
-                        "tokens": step.tokens,
-                        "latency_ms": step.latency_ms,
-                    }
-                    yield f"event: step\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    seen[step.id] = signature
+                    yield f"event: step\ndata: {json.dumps(_step_dict(step), ensure_ascii=False)}\n\n"
                 if current.status in ("succeeded", "failed"):
                     done = {
                         "status": current.status,
-                        "output_text": current.output_text,
+                        "output_text": sanitize_report_markdown(current.output_text),
                         "output_doc_path": current.output_doc_path,
                         "error_message": current.error_message,
                         "tokens": current.tokens,
                         "latency_ms": current.latency_ms,
-                        "report_storage": "minio" if (current.output_doc_path or "").startswith("minio://") else "local",
+                        "report_url": _report_url(current),
+                        "steps": [_step_dict(s) for s in steps],
                     }
                     yield f"event: done\ndata: {json.dumps(done, ensure_ascii=False)}\n\n"
                     return

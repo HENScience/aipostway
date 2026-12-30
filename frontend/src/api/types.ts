@@ -43,6 +43,8 @@ export interface ModelCatalogItem {
   display_name: string;
   context_length: number;
   max_output_tokens: number;
+  context_source?: string;
+  output_source?: string;
   input_price_per_1k: number;
   output_price_per_1k: number;
   is_default: boolean;
@@ -151,6 +153,9 @@ export interface AgentStep {
   step_no: number;
   phase: string;
   title?: string;
+  status?: string;
+  round?: number;
+  tool_name?: string;
   thought: string;
   action: string;
   observation: string;
@@ -170,7 +175,7 @@ export interface AgentTask {
   latency_ms: number;
   error_message: string | null;
   has_report?: boolean;
-  report_storage?: 'minio' | 'local';
+  report_url?: string | null;
   created_at: string;
   steps?: AgentStep[];
 }
@@ -205,7 +210,7 @@ export interface SessionTask {
   latency_ms: number;
   error_message: string | null;
   retry_of_task_id: string | null;
-  report_storage: 'minio' | 'local';
+  report_url?: string | null;
   created_at: string;
   steps: AgentStep[];
 }

@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     rate_limit_rpm: int = 600
     agent_max_steps: int = 8
     upstream_timeout_seconds: int = 120
+    # 上游与模型规格表均无法获取长度时的兜底值
+    default_context_length: int = 8192
+    default_max_output_tokens: int = 8192
 
     bootstrap_admin_email: str = "admin@aipostway.com"
     bootstrap_admin_password: str = "Admin@123456"

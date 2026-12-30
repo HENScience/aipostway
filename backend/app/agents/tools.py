@@ -26,8 +26,11 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.sandbox import get_sandbox_executor
+from app.audit.service import report_file_url_by_name
 from app.core.config import get_settings
 from app.core.logging import get_logger
+from app.core.security import create_report_link_token
 from app.models import AgentKnowledge, KbChunk, McpServer, Skill
 
 logger = get_logger("aipostway.agents.tools")
@@ -45,6 +48,9 @@ BUILTIN_TOOL_NAMES = (
     "search_knowledge",
     "search_agent_knowledge",
     "get_skill_spec",
+    "run_python",
+    "run_command",
+    "write_file",
 )
 
 
@@ -125,26 +131,76 @@ def _assert_public_url(url: str) -> str:
     return url
 
 
+def _decode_response(raw: bytes, content_type: str) -> str:
+    """按上游声明的字符集解码，兼容 GBK/GB18030 等国内财经与政务接口。"""
+    charset = ""
+    m = re.search(r"charset\s*=\s*[\"']?([a-zA-Z0-9_-]+)", content_type, re.I)
+    if m:
+        charset = m.group(1).lower()
+    if not charset:
+        head = raw[:2048].decode("ascii", errors="ignore")
+        m = re.search(r"charset\s*=\s*[\"']?([a-zA-Z0-9_-]+)", head, re.I)
+        if m:
+            charset = m.group(1).lower()
+    if charset in ("gbk", "gb2312", "gb18030", "gb_2312"):
+        charset = "gb18030"
+    elif charset in ("utf8", "utf-8"):
+        charset = "utf-8"
+    for candidate in (charset, "utf-8", "gb18030"):
+        if not candidate:
+            continue
+        try:
+            return raw.decode(candidate)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 async def tool_http_get(url: str) -> str:
     safe_url = _assert_public_url(str(url))
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-        async with client.stream("GET", safe_url, headers={"User-Agent": "AIPostway-Agent/1.0"}) as resp:
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in resp.aiter_bytes():
-                size += len(chunk)
-                if size > MAX_HTTP_BYTES:
-                    break
-                chunks.append(chunk)
-            content_type = resp.headers.get("content-type", "")
-            status = resp.status_code
-            final_url = str(resp.url)
+    if len(safe_url) > 2000:
+        raise ValueError("URL 过长（超过 2000 字符），请分批请求，每次不超过 20 个查询代码")
+    parsed = urlparse(safe_url)
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "application/json, text/plain, text/html, */*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            async with client.stream("GET", safe_url, headers=headers) as resp:
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_HTTP_BYTES:
+                        break
+                    chunks.append(chunk)
+                content_type = resp.headers.get("content-type", "")
+                status = resp.status_code
+                final_url = str(resp.url)
+                truncated = size > MAX_HTTP_BYTES
+    except httpx.HTTPError as exc:
+        raise ValueError(
+            f"网络请求失败：{type(exc).__name__}（{str(exc)[:160]}）。"
+            "该上游可能限制当前出口网络，请改用其他公开数据源或缩小请求范围重试。"
+        ) from exc
     _assert_public_url(final_url)
-    text = b"".join(chunks).decode("utf-8", errors="replace")
-    text = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return f"URL：{final_url}\nHTTP 状态：{status}\nContent-Type：{content_type}\n正文摘录：\n{text[:MAX_TEXT_CHARS]}"
+    raw = b"".join(chunks)
+    text = _decode_response(raw, content_type)
+    is_json = "json" in content_type.lower() or text.lstrip().startswith(("{", "["))
+    if not is_json:
+        text = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+    clipped = text[:MAX_TEXT_CHARS]
+    notice = "（响应内容较长，已截断，请缩小查询范围或分页获取）" if (truncated or len(text) > MAX_TEXT_CHARS) else ""
+    prefix = f"URL：{final_url}\nHTTP 状态：{status}\nContent-Type：{content_type}\n正文摘录：\n"
+    return prefix + clipped + notice
 
 
 # --------------------------------------------------------------------------- #
@@ -264,36 +320,55 @@ def _safe_path(rel: str) -> Path:
 
 
 def tool_list_files(path: str = "") -> str:
+    root = Path(get_settings().storage_dir).resolve()
     base = _safe_path(path)
     if not base.exists():
         return f"目录不存在：{path or '.'}"
     if base.is_file():
+        if base.parent == root / "reports" and base.suffix.lower() == ".md":
+            return json.dumps({"name": base.name, "file_url": report_file_url_by_name(base.name),
+                               "bytes": base.stat().st_size}, ensure_ascii=False)
         return f"文件：{path}（{base.stat().st_size} 字节）"
+    is_reports_dir = base == root / "reports"
     entries = []
     for item in sorted(base.iterdir(), key=lambda p: (p.is_dir(), p.name))[:100]:
         if item.name.startswith("."):
             continue
-        rel = str(item.relative_to(Path(get_settings().storage_dir).resolve()))
-        entries.append({
-            "path": rel,
+        entry = {
             "type": "dir" if item.is_dir() else "file",
             "size": item.stat().st_size if item.is_file() else 0,
             "mtime": datetime.fromtimestamp(item.stat().st_mtime, tz=timezone.utc).isoformat(),
-        })
-    return json.dumps({"path": path or ".", "count": len(entries), "entries": entries}, ensure_ascii=False, indent=2)
+        }
+        if is_reports_dir and item.is_file() and item.suffix.lower() == ".md":
+            entry["name"] = item.name
+            entry["file_url"] = report_file_url_by_name(item.name)
+        else:
+            entry["path"] = str(item.relative_to(root))
+        entries.append(entry)
+    return json.dumps(
+        {"path": "报告文件列表" if is_reports_dir else (path or "."), "count": len(entries), "entries": entries},
+        ensure_ascii=False, indent=2,
+    )
 
 
 def tool_read_file(path: str) -> str:
+    root = Path(get_settings().storage_dir).resolve()
     target = _safe_path(path)
     if not target.is_file():
         raise ValueError(f"文件不存在：{path}")
     if target.stat().st_size > MAX_FILE_BYTES:
         raise ValueError(f"文件超过 {MAX_FILE_BYTES // 1024}KB 限制，请缩小范围后重试")
     content = target.read_text(encoding="utf-8", errors="replace")
-    return f"文件：{path}（{target.stat().st_size} 字节）\n{content[:MAX_TEXT_CHARS]}"
+    header = (
+        f"报告文件链接：{report_file_url_by_name(target.name)}（{target.stat().st_size} 字节）"
+        if target.parent == root / "reports" and target.suffix.lower() == ".md"
+        else f"文件：{path}（{target.stat().st_size} 字节）"
+    )
+    return f"{header}\n{content[:MAX_TEXT_CHARS]}"
 
 
-def tool_save_report(title: str, content: str) -> str:
+def tool_save_report(title: str, content: str, task_id: str = "") -> str:
+    """写入报告并返回可直接打开/下载的报告文件链接（不暴露目录+文件路径）。"""
     title = str(title or "Agent 分析报告").strip()[:120]
     slug = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", title).strip("_") or "report"
     folder = _safe_path("reports")
@@ -302,11 +377,56 @@ def tool_save_report(title: str, content: str) -> str:
     target = folder / f"{stamp}_{slug}.md"
     body = f"# {title}\n\n{content}"
     target.write_text(body, encoding="utf-8")
+    size = len(body.encode("utf-8"))
+    if task_id:
+        sig = create_report_link_token(task_id)
+        file_link = f"/api/v1/audit/tasks/{task_id}/report?sig={sig}&inline=1"
+        download_link = f"/api/v1/audit/tasks/{task_id}/report?sig={sig}"
+        return json.dumps(
+            {"saved": True, "filename": f"{task_id}.md", "bytes": size,
+             "file_url": file_link, "download_url": download_link},
+            ensure_ascii=False,
+        )
+    file_link = report_file_url_by_name(target.name)
     return json.dumps(
-        {"saved": True, "path": str(target.relative_to(Path(get_settings().storage_dir).resolve())),
-         "bytes": len(body.encode("utf-8"))},
+        {"saved": True, "filename": target.name, "bytes": size,
+         "file_url": file_link, "download_url": file_link},
         ensure_ascii=False,
     )
+
+
+# --------------------------------------------------------------------------- #
+# 本地安全目录沙箱：程序/命令真实执行
+# --------------------------------------------------------------------------- #
+def _sandbox_result_text(label: str, result) -> str:
+    parts = [
+        f"{label} · 沙箱后端：{result.backend}",
+        f"工作目录：{result.workdir}",
+        f"退出码：{result.exit_code} · 耗时：{result.duration_ms}ms · 状态：{'成功' if result.ok else '失败'}",
+    ]
+    if result.violation:
+        parts.append(f"安全策略：{result.violation}")
+    if result.stdout:
+        parts.append("标准输出：\n" + result.stdout[:MAX_TEXT_CHARS])
+    if result.stderr:
+        parts.append("标准错误：\n" + result.stderr[:MAX_TEXT_CHARS])
+    return "\n".join(parts)
+
+
+def tool_run_python(code: str, task_id: str = "", filename: str = "main.py") -> str:
+    """在任务专属本地安全目录执行 Python 脚本（断网、非 root、资源与超时限制）。"""
+    return _sandbox_result_text("Python 执行", get_sandbox_executor().run_python(task_id or "shared", code, filename))
+
+
+def tool_run_command(command: str, task_id: str = "") -> str:
+    """在任务专属本地安全目录执行受控命令（断网、非 root、危险命令拦截）。"""
+    return _sandbox_result_text("命令执行", get_sandbox_executor().run_command(task_id or "shared", command))
+
+
+def tool_write_file(path: str, content: str, task_id: str = "") -> str:
+    """在任务沙箱安全目录内写入脚本或数据文件，禁止路径越界。"""
+    msg, ok = get_sandbox_executor().write_file(task_id or "shared", path, content)
+    return msg if ok else f"写入失败：{msg}"
 
 
 # --------------------------------------------------------------------------- #
@@ -485,7 +605,7 @@ def builtin_tool_schemas() -> list[dict]:
         ),
         _schema(
             "save_report",
-            "把最终报告或中间结果真实写入工作区 reports 目录并返回文件路径。",
+            "把最终报告或中间结果真实写入并返回报告文件链接；链接仅供平台展示，禁止写入报告正文或最终答复，也不要输出目录路径。",
             {
                 "title": {"type": "string", "description": "报告标题"},
                 "content": {"type": "string", "description": "Markdown 报告正文"},
@@ -510,11 +630,35 @@ def builtin_tool_schemas() -> list[dict]:
             {"name": {"type": "string", "description": "Skill 名称"}},
             ["name"],
         ),
+        _schema(
+            "run_python",
+            "在任务专属本地安全沙箱目录中真实执行 Python 代码并返回 stdout/stderr/退出码/耗时；默认断网、非 root、禁止访问宿主密钥与工作区外文件，适合数据计算、脚本处理与程序验证。",
+            {
+                "code": {"type": "string", "description": "要执行的完整 Python 脚本"},
+                "filename": {"type": "string", "description": "脚本文件名，默认 main.py"},
+            },
+            ["code"],
+        ),
+        _schema(
+            "run_command",
+            "在任务专属本地安全沙箱目录中执行受控 Shell 命令（如 python3 main.py、ls -la），默认断网、非 root、拦截危险命令与越界路径。",
+            {"command": {"type": "string", "description": "要执行的命令，仅可使用沙箱目录内的相对路径"}},
+            ["command"],
+        ),
+        _schema(
+            "write_file",
+            "在任务专属沙箱安全目录内写入脚本或数据文件，供 run_command / run_python 后续使用；禁止路径越界。",
+            {
+                "path": {"type": "string", "description": "相对沙箱目录的文件路径，如 analyze.py"},
+                "content": {"type": "string", "description": "文件正文"},
+            },
+            ["path", "content"],
+        ),
     ]
 
 
 async def build_tool_registry(
-    db: AsyncSession, agent: Any, resources: list[Any]
+    db: AsyncSession, agent: Any, resources: list[Any], task_id: str = ""
 ) -> tuple[list[dict], dict[str, Callable[..., Any]]]:
     """构建当前 Agent 可用的真实工具 schema 与执行函数表。"""
     allowed = (agent.config_json or {}).get("tools")
@@ -525,10 +669,13 @@ async def build_tool_registry(
         "http_get": tool_http_get,
         "list_files": tool_list_files,
         "read_file": tool_read_file,
-        "save_report": tool_save_report,
+        "save_report": lambda title, content: tool_save_report(title, content, task_id),
         "search_knowledge": lambda query, limit=5: tool_search_knowledge(db, query, limit, agent.id),
         "search_agent_knowledge": lambda query, limit=5: tool_search_agent_knowledge(db, agent.id, query, limit),
         "get_skill_spec": lambda name: tool_get_skill_spec(db, name),
+        "run_python": lambda code, filename="main.py": tool_run_python(code, task_id, filename),
+        "run_command": lambda command: tool_run_command(command, task_id),
+        "write_file": lambda path, content: tool_write_file(path, content, task_id),
     }
 
     # 已注册 MCP Server 的具体工具直接暴露给模型，由后端执行真实 tools/call

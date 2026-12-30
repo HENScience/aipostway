@@ -16,6 +16,7 @@ from app.core.errors import (
 from app.core.logging import get_logger, request_id_var
 from app.core.redis import cache
 from app.core.security import decrypt_secret
+from app.core.text_clean import extract_text_tool_calls, sanitize_model_text
 from app.gateway.repository import GatewayRepository
 from app.models import GatewayCallLog
 from app.models_config.repository import ModelsRepository
@@ -73,7 +74,7 @@ class GatewayService:
             system = "\n".join(str(m["content"]) for m in body["messages"] if m.get("role") == "system")
             payload = {
                 "model": body["model"],
-                "max_tokens": body.get("max_tokens") or 8192,
+                "max_tokens": body.get("max_tokens") or get_settings().default_max_output_tokens,
                 "messages": [m for m in body["messages"] if m.get("role") != "system"],
             }
             if system:
@@ -146,6 +147,10 @@ class GatewayService:
                 cost = round(pt / 1000 * model.input_price_per_1k + ct / 1000 * model.output_price_per_1k, 6)
                 latency = int((time.perf_counter() - started) * 1000)
                 await self._write_log(rid, principal, body, model, pt, ct, total, cost, latency, "success", None, False)
+                for choice in resp.get("choices", []) or []:
+                    message = choice.get("message") or {}
+                    if isinstance(message.get("content"), str):
+                        message["content"] = sanitize_model_text(message["content"]) or ""
                 return {
                     **resp,
                     "aipostway": {
@@ -381,9 +386,16 @@ class GatewayService:
                     latency = int((time.perf_counter() - started) * 1000)
                     await self.repo.mark_key_result(key.id, True)
                     await self._write_log(rid, principal, body, model, pt, ct, total, cost, latency, "success", None, False)
+                    normalized = self._normalize_tool_calls(raw_calls, provider.protocol)
+                    if normalized:
+                        content = sanitize_model_text(content) or ""
+                    else:
+                        # 兼容不返回标准 tool_calls 的 OpenAI 兼容模型：解析文本工具标记
+                        allowed = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+                        content, normalized = extract_text_tool_calls(content, allowed)
                     return {
                         "content": content,
-                        "tool_calls": self._normalize_tool_calls(raw_calls, provider.protocol),
+                        "tool_calls": normalized,
                         "usage": {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": total},
                         "aipostway": {"request_id": rid, "model": model.model_name,
                                       "provider": provider.name, "cost_cny": cost, "latency_ms": latency},

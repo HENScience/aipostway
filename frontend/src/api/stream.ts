@@ -12,7 +12,8 @@ export interface StreamDone {
   error_message: string | null;
   tokens: number;
   latency_ms: number;
-  report_storage?: 'minio' | 'local';
+  report_url?: string | null;
+  steps?: StreamStep[];
 }
 
 export interface StreamHandlers {

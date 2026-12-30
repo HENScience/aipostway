@@ -14,6 +14,7 @@ from app.core.config import get_settings
 
 ACCESS_TOKEN_TYPE = "access"
 REFRESH_TOKEN_TYPE = "refresh"
+REPORT_LINK_TOKEN_TYPE = "report_link"
 
 
 def hash_password(password: str) -> str:
@@ -62,6 +63,56 @@ def decode_token(token: str, expected_type: str) -> dict:
         from app.core.errors import UnauthorizedError
 
         raise UnauthorizedError()
+    return payload
+
+
+def create_report_link_token(task_id: str, ttl_minutes: int = 120) -> str:
+    """生成绑定单个任务 ID 的短期报告文件访问签名，供浏览器新标签页直接打开或下载。"""
+    s = get_settings()
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=ttl_minutes)
+    payload = {
+        "sub": "",
+        "type": REPORT_LINK_TOKEN_TYPE,
+        "task_id": task_id,
+        "iat": now,
+        "exp": exp,
+        "jti": secrets.token_hex(8),
+    }
+    return jwt.encode(payload, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def decode_report_link_token(token: str, task_id: str) -> dict:
+    from app.core.errors import UnauthorizedError
+
+    payload = decode_token(token, REPORT_LINK_TOKEN_TYPE)
+    if payload.get("task_id") != task_id:
+        raise UnauthorizedError("报告文件链接无效或已过期")
+    return payload
+
+
+def create_report_file_token(filename: str, ttl_minutes: int = 120) -> str:
+    """生成绑定单个报告文件名的短期访问签名，用于工具输出中的历史报告文件链接。"""
+    s = get_settings()
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=ttl_minutes)
+    payload = {
+        "sub": "",
+        "type": REPORT_LINK_TOKEN_TYPE,
+        "filename": filename,
+        "iat": now,
+        "exp": exp,
+        "jti": secrets.token_hex(8),
+    }
+    return jwt.encode(payload, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def decode_report_file_token(token: str, filename: str) -> dict:
+    from app.core.errors import UnauthorizedError
+
+    payload = decode_token(token, REPORT_LINK_TOKEN_TYPE)
+    if payload.get("filename") != filename:
+        raise UnauthorizedError("报告文件链接无效或已过期")
     return payload
 
 

@@ -1,11 +1,22 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RefreshCw, Send, Trash2, Zap } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Search, Send, Trash2, Zap } from 'lucide-react';
 import { ApiError, del, get, getAccessToken, patch, post } from '../api/client';
 import type { CallLog, ChatCompletion, ModelCatalogItem, Provider } from '../api/types';
 import { Badge, Card, Modal, StateView, formatMoney, formatNumber, formatTime, useToast } from '../components/ui';
 
 type ModalKind = 'provider' | 'key' | 'model' | 'add-model' | 'delete-model' | null;
+
+const SOURCE_LABELS: Record<string, string> = {
+  upstream: '上游元数据',
+  preset: '内置规格',
+  default: '默认值',
+  manual: '手动设置',
+};
+
+function sourceLabel(source?: string) {
+  return SOURCE_LABELS[source || 'default'] || '默认值';
+}
 
 export function ModelsPage() {
   const qc = useQueryClient();
@@ -17,6 +28,9 @@ export function ModelsPage() {
   const [editingModel, setEditingModel] = useState<ModelCatalogItem | null>(null);
   const [deletingModel, setDeletingModel] = useState<(ModelCatalogItem & { provider_name: string }) | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
+  const [modelPage, setModelPage] = useState(1);
+  const [modelPageSize, setModelPageSize] = useState(10);
+  const [detecting, setDetecting] = useState(false);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['providers'] });
   const action = useMutation({
@@ -31,12 +45,23 @@ export function ModelsPage() {
   const list = providers.data || [];
   const active = list.find((p) => p.id === selected) || list[0];
   const allModels = list.flatMap((p) => p.models.map((m) => ({ ...m, provider_name: p.name })));
+  const modelTotalPages = Math.max(1, Math.ceil(allModels.length / modelPageSize));
+  const modelPageNumbers = Array.from(
+    { length: Math.min(5, modelTotalPages) },
+    (_, i) => Math.min(Math.max(1, modelPage - 2), Math.max(1, modelTotalPages - 4)) + i,
+  );
+  const pagedModels = allModels.slice((modelPage - 1) * modelPageSize, modelPage * modelPageSize);
+
+  useEffect(() => {
+    if (modelPage > modelTotalPages) setModelPage(modelTotalPages);
+  }, [modelPage, modelTotalPages]);
 
   function openModal(kind: ModalKind, initial: Record<string, string> = {}) {
     setModal(kind);
     setForm(initial);
     setEditingModel(null);
     setDeletingModel(null);
+    setDetecting(false);
   }
 
   function openEditModel(m: ModelCatalogItem) {
@@ -72,8 +97,8 @@ export function ModelsPage() {
       } else if (modal === 'model' && editingModel) {
         await patch(`/api/v1/providers/models/${editingModel.id}`, {
           display_name: form.display_name,
-          context_length: Number(form.context_length),
-          max_output_tokens: Number(form.max_output_tokens || 8192),
+          ...(form.context_length ? { context_length: Number(form.context_length) } : {}),
+          ...(form.max_output_tokens ? { max_output_tokens: Number(form.max_output_tokens) } : {}),
           input_price_per_1k: Number(form.input_price_per_1k),
           output_price_per_1k: Number(form.output_price_per_1k),
           enabled: form.enabled !== 'false',
@@ -85,8 +110,8 @@ export function ModelsPage() {
           provider_id: form.provider_id || active?.id,
           model_name: form.model_name,
           display_name: form.display_name || form.model_name,
-          context_length: Number(form.context_length || 8192),
-          max_output_tokens: Number(form.max_output_tokens || 8192),
+          ...(form.context_length ? { context_length: Number(form.context_length) } : {}),
+          ...(form.max_output_tokens ? { max_output_tokens: Number(form.max_output_tokens) } : {}),
           input_price_per_1k: Number(form.input_price_per_1k || 0),
           output_price_per_1k: Number(form.output_price_per_1k || 0),
         });
@@ -99,6 +124,39 @@ export function ModelsPage() {
       invalidate();
     } catch (e) {
       toast((e as Error).message, 'error');
+    }
+  }
+
+  async function detectSpec() {
+    const providerId = form.provider_id || active?.id;
+    if (!providerId || !form.model_name?.trim()) {
+      toast('请先选择厂商并填写模型标识', 'error');
+      return;
+    }
+    setDetecting(true);
+    try {
+      const spec = await post<{
+        context_length: number;
+        max_output_tokens: number;
+        context_source: string;
+        output_source: string;
+      }>('/api/v1/providers/models/detect', {
+        provider_id: providerId,
+        model_name: form.model_name.trim(),
+      });
+      setForm((prev) => ({
+        ...prev,
+        context_length: String(spec.context_length),
+        max_output_tokens: String(spec.max_output_tokens),
+      }));
+      toast(
+        `已探测：上下文 ${formatNumber(spec.context_length)}（${sourceLabel(spec.context_source)}）· 输出 ${formatNumber(spec.max_output_tokens)}（${sourceLabel(spec.output_source)}）`,
+        'success',
+      );
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setDetecting(false);
     }
   }
 
@@ -195,20 +253,20 @@ export function ModelsPage() {
 
           <div style={{ marginTop: 16 }}>
             <Card
-              title="模型目录（自动拉取 · 支持新增、修改与删除）"
+              title="模型目录"
               actions={<button className="btn sm primary" onClick={() => openModal('add-model', { provider_id: active?.id || '' })}><Plus /> 新增模型</button>}
             >
               <div className="table-wrap">
                 <table>
                   <thead><tr><th>模型标识</th><th>显示名</th><th>厂商</th><th>上下文长度</th><th>最大输出长度</th><th>输入单价 /1K</th><th>输出单价 /1K</th><th>默认</th><th>状态</th><th>操作</th></tr></thead>
                   <tbody>
-                    {allModels.map((m) => (
+                    {pagedModels.map((m) => (
                       <tr key={m.id}>
                         <td className="mono">{m.model_name}</td>
                         <td>{m.display_name || '—'}</td>
                         <td>{m.provider_name}</td>
                         <td>{formatNumber(m.context_length)}</td>
-                        <td>{formatNumber(m.max_output_tokens ?? 8192)}</td>
+                        <td>{formatNumber(m.max_output_tokens)}</td>
                         <td>¥{m.input_price_per_1k}</td>
                         <td>¥{m.output_price_per_1k}</td>
                         <td>{m.is_default ? '是' : '否'}</td>
@@ -224,6 +282,27 @@ export function ModelsPage() {
                     {!allModels.length && <tr><td colSpan={10} style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>暂无模型，请先同步模型或点击「新增模型」</td></tr>}
                   </tbody>
                 </table>
+              </div>
+              <div className="audit-pagination">
+                <div className="audit-pagination-info">
+                  共 <strong>{formatNumber(allModels.length)}</strong> 个模型 · 第 {modelPage} / {modelTotalPages} 页
+                </div>
+                <div className="audit-pagination-controls">
+                  <label className="audit-page-size">每页
+                    <select className="select" value={modelPageSize} onChange={(e) => { setModelPageSize(Number(e.target.value)); setModelPage(1); }}>
+                      <option value={10}>10 条</option>
+                      <option value={20}>20 条</option>
+                      <option value={50}>50 条</option>
+                    </select>
+                  </label>
+                  <button className="btn sm ghost" disabled={modelPage <= 1} onClick={() => setModelPage(1)} title="首页">«</button>
+                  <button className="btn sm ghost" disabled={modelPage <= 1} onClick={() => setModelPage((p) => Math.max(1, p - 1))} title="上一页"><ChevronLeft /></button>
+                  {modelPageNumbers.map((n) => (
+                    <button key={n} className={`btn sm ${n === modelPage ? 'primary' : 'ghost'}`} onClick={() => setModelPage(n)}>{n}</button>
+                  ))}
+                  <button className="btn sm ghost" disabled={modelPage >= modelTotalPages} onClick={() => setModelPage((p) => Math.min(modelTotalPages, p + 1))} title="下一页"><ChevronRight /></button>
+                  <button className="btn sm ghost" disabled={modelPage >= modelTotalPages} onClick={() => setModelPage(modelTotalPages)} title="末页">»</button>
+                </div>
               </div>
             </Card>
           </div>
@@ -273,8 +352,11 @@ export function ModelsPage() {
               <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 12 }}>{editingModel?.model_name}</div>
               <div className="form-field"><label>显示名称</label><input className="input" value={form.display_name || ''} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></div>
               <div className="form-row">
-                <div className="form-field"><label>上下文长度</label><input className="input" type="number" value={form.context_length || ''} onChange={(e) => setForm({ ...form, context_length: e.target.value })} /></div>
-                <div className="form-field"><label>最大输出长度（tokens，控制单次回复/报告上限）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || '8192'} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} /></div>
+                <div className="form-field"><label>上下文长度</label><input className="input" type="number" min={512} value={form.context_length || ''} onChange={(e) => setForm({ ...form, context_length: e.target.value })} /></div>
+                <div className="form-field"><label>最大输出长度（tokens，控制单次回复/报告上限）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || ''} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} /></div>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: -4 }}>
+                当前来源：上下文 {sourceLabel(editingModel?.context_source)} · 最大输出 {sourceLabel(editingModel?.output_source)}（手动修改后标记为手动设置，同步模型不会覆盖）
               </div>
               <div className="form-field"><label>启用状态</label><select className="select" value={form.enabled || 'true'} onChange={(e) => setForm({ ...form, enabled: e.target.value })}><option value="true">启用</option><option value="false">禁用</option></select></div>
               <div className="form-row">
@@ -294,8 +376,12 @@ export function ModelsPage() {
               <div className="form-field"><label>模型标识（与上游一致）</label><input className="input" value={form.model_name || ''} onChange={(e) => setForm({ ...form, model_name: e.target.value })} placeholder="如 deepseek-chat" /></div>
               <div className="form-field"><label>显示名称</label><input className="input" value={form.display_name || ''} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></div>
               <div className="form-row">
-                <div className="form-field"><label>上下文长度</label><input className="input" type="number" value={form.context_length || '8192'} onChange={(e) => setForm({ ...form, context_length: e.target.value })} /></div>
-                <div className="form-field"><label>最大输出长度（tokens）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || '8192'} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} /></div>
+                <div className="form-field"><label>上下文长度（留空自动探测）</label><input className="input" type="number" min={512} value={form.context_length || ''} onChange={(e) => setForm({ ...form, context_length: e.target.value })} placeholder="留空自动探测，获取不到用默认 8192" /></div>
+                <div className="form-field"><label>最大输出长度（留空自动探测）</label><input className="input" type="number" min={128} max={128000} value={form.max_output_tokens || ''} onChange={(e) => setForm({ ...form, max_output_tokens: e.target.value })} placeholder="留空自动探测，获取不到用默认 8192" /></div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <span>依据上游元数据 / 内置规格设置，获取不到时使用默认值</span>
+                <button className="btn sm" type="button" onClick={detectSpec} disabled={detecting}><Search /> {detecting ? '探测中…' : '自动探测'}</button>
               </div>
               <div className="form-row">
                 <div className="form-field"><label>输入单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.input_price_per_1k || '0'} onChange={(e) => setForm({ ...form, input_price_per_1k: e.target.value })} /></div>

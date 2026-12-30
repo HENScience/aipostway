@@ -61,7 +61,7 @@ export function AgentsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">Agents</h1>
-          <p className="page-desc">选择智能体开始对话，推理与工具调用过程实时流式展示；点击设置可修改配置并查看该 Agent 的审计</p>
+          <p className="page-desc">点击智能体卡片直接进入对话，推理与工具调用过程实时流式展示；点击右上角设置图标可修改配置并查看该 Agent 的审计</p>
         </div>
         <div className="head-actions">
           <button className="btn primary" onClick={() => setCreateOpen(true)}><Plus /> 创建 Agent</button>
@@ -86,16 +86,16 @@ export function AgentsPage() {
                   <div className="agent-card-type">{a.type === 'general' ? '通用 Agent' : '自定义 Agent'}</div>
                 </div>
                 <Badge status={a.status} />
+                <Link className="agent-card-settings" to={`/agents/${a.id}/settings`}
+                  onClick={(e) => e.stopPropagation()} title="Agent 设置" aria-label="Agent 设置">
+                  <Settings2 size={15} />
+                </Link>
               </div>
               <div className="agent-card-desc">{a.description || '暂无描述'}</div>
-              <div className="agent-card-meta">
+              <div className="agent-card-meta agent-card-meta-last">
                 <span><Cpu size={13} /> {a.model_name}</span>
                 <span><Wrench size={13} /> {a.tool_refs?.length || 0} 工具</span>
                 <span>历史任务 {formatNumber(taskCount(a.id))}</span>
-              </div>
-              <div className="agent-card-foot">
-                <button className="btn sm primary" onClick={(e) => { e.stopPropagation(); navigate(`/agents/${a.id}`); }}>进入对话</button>
-                <Link className="btn sm" to={`/agents/${a.id}/settings`} onClick={(e) => e.stopPropagation()}><Settings2 /> 设置</Link>
               </div>
             </div>
           ))}

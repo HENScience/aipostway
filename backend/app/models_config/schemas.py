@@ -31,6 +31,8 @@ class ModelOut(BaseModel):
     display_name: str
     context_length: int
     max_output_tokens: int = 8192
+    context_source: str = "default"
+    output_source: str = "default"
     input_price_per_1k: float
     output_price_per_1k: float
     is_default: bool
@@ -51,17 +53,29 @@ class ModelCreate(BaseModel):
     provider_id: str
     model_name: str = Field(min_length=1, max_length=128)
     display_name: str | None = None
-    context_length: int = Field(default=8192, ge=512)
-    max_output_tokens: int = Field(default=8192, ge=128, le=128000)
+    context_length: int | None = Field(default=None, ge=512)
+    max_output_tokens: int | None = Field(default=None, ge=128, le=128000)
     input_price_per_1k: float = Field(default=0.0, ge=0)
     output_price_per_1k: float = Field(default=0.0, ge=0)
 
 
 class ModelUpdate(BaseModel):
     display_name: str | None = None
-    context_length: int | None = None
+    context_length: int | None = Field(default=None, ge=512)
     max_output_tokens: int | None = Field(default=None, ge=128, le=128000)
     input_price_per_1k: float | None = None
     output_price_per_1k: float | None = None
     enabled: bool | None = None
     is_default: bool | None = None
+
+
+class ModelDetectRequest(BaseModel):
+    provider_id: str
+    model_name: str = Field(min_length=1, max_length=128)
+
+
+class ModelDetectOut(BaseModel):
+    context_length: int
+    max_output_tokens: int
+    context_source: str
+    output_source: str

@@ -6,7 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.models_config.repository import ModelsRepository
 from app.models_config.schemas import (
-    ModelCreate, ModelOut, ModelUpdate, ProviderCreate, ProviderKeyCreate, ProviderOut,
+    ModelCreate, ModelDetectOut, ModelDetectRequest, ModelOut, ModelUpdate,
+    ProviderCreate, ProviderKeyCreate, ProviderOut,
 )
 from app.models_config.service import ModelsService
 from app.shared.deps import Principal, require_permission
@@ -55,6 +56,11 @@ async def sync_models(provider_id: str, p: Principal = Depends(require_permissio
 @router.post("/{provider_id}/test")
 async def test_provider(provider_id: str, p: Principal = Depends(require_permission("model:configure")), db: AsyncSession = Depends(get_db)):
     return await _svc(db).test_provider(provider_id, p)
+
+
+@router.post("/models/detect", response_model=ModelDetectOut)
+async def detect_model_spec(body: ModelDetectRequest, p: Principal = Depends(require_permission("model:read")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).detect_model_spec(body, p)
 
 
 @router.post("/models", response_model=ModelOut, status_code=201)

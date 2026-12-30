@@ -1,17 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
   ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Database, Download,
   FileSpreadsheet, FileText, Link2, MessageSquare, Pencil, Plus, RefreshCw, Save,
   Search, Settings2, Share2, ShieldCheck, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
-import { apiText, del, get, patch, post } from '../api/client';
+import { apiText, del, get, patch, post, withInline } from '../api/client';
 import type {
   Agent, AgentKnowledge, AgentResource, AgentTask, AuditPageResult, Provider, ShareResult,
 } from '../api/types';
+import { ReportMarkdown } from '../components/ReportMarkdown';
 import { Badge, Card, Modal, StateView, formatNumber, formatTime, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
@@ -274,7 +273,7 @@ export function AgentSettingsPage() {
     setReportLoading(true);
     try {
       const [md, share] = await Promise.all([
-        apiText(`/api/v1/audit/tasks/${t.id}/report`),
+        apiText(withInline(reportFileUrl(t))),
         post<ShareResult>(`/api/v1/audit/tasks/${t.id}/share`),
       ]);
       setReportMd(md);
@@ -308,20 +307,8 @@ export function AgentSettingsPage() {
     }
   }
 
-  async function downloadReport(t: AgentTask) {
-    try {
-      const md = await apiText(`/api/v1/audit/tasks/${t.id}/report`);
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${t.id}.md`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast('报告已下载', 'success');
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    }
+  function reportFileUrl(t: AgentTask) {
+    return t.report_url || `/api/v1/audit/tasks/${t.id}/report`;
   }
 
   async function confirmDeleteTask() {
@@ -651,21 +638,22 @@ export function AgentSettingsPage() {
               <span>{formatNumber(active.tokens)} tok · {active.latency_ms} ms</span>
               <span>{formatTime(active.created_at)}</span>
               {active.session_id && <span className="mono">session: {active.session_id}</span>}
-              {active.has_report && <span className="badge brand">{active.report_storage === 'minio' ? 'MinIO 报告' : '本地报告'}</span>}
               {active.error_message && <span className="badge danger">{active.error_message}</span>}
             </div>
             <div className="audit-modal-body">
               <StateView loading={detail.isLoading} error={detail.error} empty={!active.steps?.length} emptyText="该任务暂无推理步骤记录">
-                <StageTrace steps={active.steps || []} allOpenInitial />
+                <StageTrace steps={active.steps || []} allOpenInitial finished={active.status === 'succeeded' || active.status === 'failed'} />
               </StateView>
               {active.output_text && (
-                <div className="report-md" style={{ marginTop: 14 }}><ReactMarkdown remarkPlugins={[remarkGfm]}>{active.output_text}</ReactMarkdown></div>
+                <div className="report-md" style={{ marginTop: 14 }}><ReportMarkdown>{active.output_text}</ReportMarkdown></div>
               )}
             </div>
             <div className="audit-modal-foot">
-              <button className="btn sm" disabled={!active.has_report} onClick={() => void downloadReport(active)}>
-                <Download /> 下载报告
-              </button>
+              {active.has_report ? (
+                <a className="btn sm" href={reportFileUrl(active)} download><Download /> 下载报告</a>
+              ) : (
+                <button className="btn sm" disabled><Download /> 下载报告</button>
+              )}
               <button className="btn sm primary" onClick={() => setSelectedId(null)}>关闭</button>
             </div>
           </div>
@@ -689,9 +677,9 @@ export function AgentSettingsPage() {
                   onClick={() => void copyText(`${window.location.origin}${shareUrl}`, '分享链接已复制，可发给同事查看')}>
                   <Share2 /> 分享报告
                 </button>
-                <button className="btn sm" disabled={!reportMd} onClick={() => void downloadReport(reportTask)}>
+                <a className="btn sm" href={reportFileUrl(reportTask)} download>
                   <Download /> 下载 .md
-                </button>
+                </a>
                 <button className="btn sm ghost" onClick={() => setReportTask(null)} aria-label="关闭"><X /></button>
               </div>
             </div>
@@ -699,7 +687,7 @@ export function AgentSettingsPage() {
               <Badge status={reportTask.status} />
               <span>{formatNumber(reportTask.tokens)} tok · {reportTask.latency_ms} ms</span>
               <span>{formatTime(reportTask.created_at)}</span>
-              {reportTask.has_report && <span className="badge brand">{reportTask.report_storage === 'minio' ? 'MinIO 对象存储' : '本地存储'}</span>}
+              <a className="badge brand" href={withInline(reportFileUrl(reportTask))} target="_blank" rel="noreferrer">报告文件链接</a>
             </div>
             {shareUrl && (
               <div className="report-share-bar">
@@ -712,7 +700,7 @@ export function AgentSettingsPage() {
             )}
             <div className="audit-modal-body">
               <StateView loading={reportLoading} empty={!reportMd} emptyText="报告内容为空">
-                <div className="report-md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{reportMd}</ReactMarkdown></div>
+                <div className="report-md"><ReportMarkdown>{reportMd}</ReportMarkdown></div>
               </StateView>
             </div>
             <div className="audit-modal-foot">
@@ -746,7 +734,7 @@ export function AgentSettingsPage() {
           <div style={{ fontSize: 13, lineHeight: 1.7 }}>
             确认删除任务 <strong className="mono">{deletingTask.id.slice(0, 8)}</strong>（{formatTime(deletingTask.created_at)}）？
             <p style={{ color: 'var(--text-secondary)', marginTop: 10 }}>
-              将一并删除该任务的推理轨迹、审计记录与 MinIO / 本地报告副本，操作不可恢复。
+              将一并删除该任务的推理轨迹、审计记录与报告文件，操作不可恢复。
             </p>
           </div>
         </Modal>

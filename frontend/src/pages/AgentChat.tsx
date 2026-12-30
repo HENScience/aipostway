@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import {
-  ArrowLeft, Bot, Check, Copy, Download, Edit3, FileText, Loader2,
-  MessageSquarePlus, RotateCcw, Send, Settings2, Sparkles, Trash2, X,
+  ArrowDown, ArrowLeft, Bot, Check, Copy, Download, Edit3, ExternalLink, FileText, Loader2,
+  MessageSquarePlus, RotateCcw, Send, Settings2, Share2, Sparkles, Trash2, X,
 } from 'lucide-react';
-import { apiText, del, get, post } from '../api/client';
+import { apiText, del, get, post, reportFileUrl, withInline } from '../api/client';
 import { streamAgentTask } from '../api/stream';
 import type { StreamStep } from '../api/stream';
-import type { Agent, AgentSession, SessionTask } from '../api/types';
+import type { Agent, AgentSession, SessionTask, ShareResult } from '../api/types';
+import { ReportMarkdown } from '../components/ReportMarkdown';
 import { Badge, useToast } from '../components/ui';
 import { StageTrace } from '../components/StageTrace';
 
@@ -21,7 +20,7 @@ type Run = {
   steps: StreamStep[];
   status: string;
   report: string | null;
-  reportStorage?: 'minio' | 'local';
+  reportUrl?: string | null;
   error: string | null;
   tokens: number;
   latency_ms: number;
@@ -42,12 +41,20 @@ function toRun(task: SessionTask): Run {
     steps: task.steps || [],
     status: task.status,
     report: task.output_text,
-    reportStorage: task.report_storage,
+    reportUrl: task.report_url,
     error: task.error_message,
     tokens: task.tokens,
     latency_ms: task.latency_ms,
     retryOfTaskId: task.retry_of_task_id,
   };
+}
+
+function friendlyTaskError(msg?: string | null): string {
+  if (!msg) return '任务执行失败，可从此处重试';
+  if (msg.includes('Recursion limit') || msg.includes('GRAPH_RECURSION_LIMIT')) {
+    return '任务推理轮次超出上限，请调大 Agent「最大执行步骤数」或简化问题后重试';
+  }
+  return msg;
 }
 
 function formatTime(iso: string): string {
@@ -82,31 +89,74 @@ export function AgentChatPage() {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
   const [previewTaskId, setPreviewTaskId] = useState<string | null>(null);
+  const [previewReportUrl, setPreviewReportUrl] = useState<string | null>(null);
   const [previewMd, setPreviewMd] = useState<string | null>(null);
-  const [previewStorage, setPreviewStorage] = useState<'minio' | 'local'>('local');
+  const [previewShareUrl, setPreviewShareUrl] = useState('');
+  const [previewShareExp, setPreviewShareExp] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const autoFollowRef = useRef(true);
   const controllerRef = useRef<AbortController | null>(null);
   const timersRef = useRef<number[]>([]);
+  const [pinnedToBottom, setPinnedToBottom] = useState(true);
+  const [detachedHint, setDetachedHint] = useState(false);
 
   const patchRun = useCallback((key: string, updater: (r: Run) => Run) => {
     setRuns((prev) => prev.map((r) => (r.key === key ? updater(r) : r)));
   }, []);
 
-  const openPreview = useCallback(async (taskId: string, storage: 'minio' | 'local' = 'local') => {
-    setPreviewTaskId(taskId);
-    setPreviewStorage(storage);
+  const closePreview = useCallback(() => {
+    setPreviewTaskId(null);
+    setPreviewReportUrl(null);
     setPreviewMd(null);
+    setPreviewShareUrl('');
+    setPreviewShareExp('');
+  }, []);
+
+  const openPreview = useCallback(async (taskId: string, reportUrl?: string | null) => {
+    setPreviewTaskId(taskId);
+    setPreviewReportUrl(reportFileUrl(taskId, reportUrl));
+    setPreviewMd(null);
+    setPreviewShareUrl('');
+    setPreviewShareExp('');
     setPreviewLoading(true);
     try {
-      setPreviewMd(await apiText(`/api/v1/audit/tasks/${taskId}/report`));
+      setPreviewMd(await apiText(withInline(reportFileUrl(taskId, reportUrl))));
+      try {
+        const share = await post<ShareResult>(`/api/v1/audit/tasks/${taskId}/share`);
+        setPreviewShareUrl(share.url);
+        setPreviewShareExp(share.expires_at);
+      } catch {
+        // 分享权限不可用时仍可正常预览与下载
+      }
     } catch (e) {
       toast((e as Error).message, 'error');
-      setPreviewTaskId(null);
+      closePreview();
     } finally {
       setPreviewLoading(false);
     }
-  }, [toast]);
+  }, [toast, closePreview]);
+
+  const copyPreviewShare = useCallback(async () => {
+    if (!previewShareUrl) return;
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}${previewShareUrl}`);
+      toast('公开只读分享链接已复制', 'success');
+    } catch {
+      toast('复制失败，请手动选中链接', 'error');
+    }
+  }, [previewShareUrl, toast]);
+
+  const revokePreviewShare = useCallback(async () => {
+    if (!previewTaskId) return;
+    try {
+      await del(`/api/v1/audit/tasks/${previewTaskId}/share`);
+      setPreviewShareUrl('');
+      toast('分享链接已撤销', 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  }, [previewTaskId, toast]);
 
   const refreshSessionsAfterAnswer = useCallback(() => {
     timersRef.current.forEach((t) => window.clearTimeout(t));
@@ -120,7 +170,11 @@ export function AgentChatPage() {
   useEffect(() => {
     let cancelled = false;
     setRuns([]);
+    autoFollowRef.current = true;
+    setPinnedToBottom(true);
+    setDetachedHint(false);
     setPreviewTaskId(null);
+    setPreviewReportUrl(null);
     setPreviewMd(null);
     setActiveSessionId(null);
     setEditingKey(null);
@@ -146,6 +200,9 @@ export function AgentChatPage() {
   // 切换会话时加载该会话的历史问答与执行轨迹
   useEffect(() => {
     if (!activeSessionId || !agentId) { setRuns([]); return; }
+    autoFollowRef.current = true;
+    setPinnedToBottom(true);
+    setDetachedHint(false);
     let cancelled = false;
     get<SessionTask[]>(`/api/v1/agents/${agentId}/sessions/${activeSessionId}/tasks`)
       .then((tasks) => { if (!cancelled) setRuns(tasks.map(toRun)); })
@@ -153,8 +210,36 @@ export function AgentChatPage() {
     return () => { cancelled = true; };
   }, [activeSessionId, agentId, toast]);
 
-  useEffect(() => {
+  const jumpToLatest = useCallback(() => {
+    autoFollowRef.current = true;
+    setPinnedToBottom(true);
+    setDetachedHint(false);
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  }, []);
+
+  const lastScrollTopRef = useRef(0);
+  const handleFlowScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const goingUp = el.scrollTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = el.scrollTop;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 28;
+    if (atBottom) {
+      autoFollowRef.current = true;
+      setPinnedToBottom(true);
+      setDetachedHint(false);
+    } else if (goingUp) {
+      // 仅在用户主动向上滚动时解除自动跟随，避免平滑滚动动画误判
+      autoFollowRef.current = false;
+      setPinnedToBottom(false);
+      if (runs.some((r) => r.status === 'running' || r.status === 'queued')) setDetachedHint(true);
+    }
+  }, [runs]);
+
+  useEffect(() => {
+    if (autoFollowRef.current) {
+      scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+    }
   }, [runs]);
 
   useEffect(() => () => {
@@ -169,6 +254,7 @@ export function AgentChatPage() {
       setActiveSessionId(created.id);
       setRuns([]);
       setPreviewTaskId(null);
+      setPreviewReportUrl(null);
       setPreviewMd(null);
       setInput('');
       await qc.invalidateQueries({ queryKey: ['agent-sessions', agentId] });
@@ -209,13 +295,24 @@ export function AgentChatPage() {
     }
     setSubmitting(true);
     setEditingKey(null);
+    autoFollowRef.current = true;
+    setPinnedToBottom(true);
+    setDetachedHint(false);
     if (textOverride === undefined) setInput('');
     const key = `${Date.now()}-${Math.random()}`;
-    setRuns((prev) => [...prev, {
+    const entry: Run = {
       key, taskId: '', input: text, steps: [], status: 'queued',
-      report: null, reportStorage: 'local', error: null, tokens: 0, latency_ms: 0,
+      report: null, reportUrl: null, error: null, tokens: 0, latency_ms: 0,
       retryOfTaskId,
-    }]);
+    };
+    setRuns((prev) => {
+      // 从中间失败任务重试时，在该任务原位替换，保留后续问答的展示顺序
+      const idx = retryOfTaskId ? prev.findIndex((r) => r.taskId === retryOfTaskId) : -1;
+      if (idx < 0) return [...prev, entry];
+      const next = [...prev];
+      next[idx] = entry;
+      return next;
+    });
     const controller = new AbortController();
     controllerRef.current = controller;
     try {
@@ -237,20 +334,23 @@ export function AgentChatPage() {
         onStatus: (status) => patchRun(key, (r) => ({ ...r, status })),
         onStep: (step) => patchRun(key, (r) => ({
           ...r,
-          steps: r.steps.some((x) => x.id === step.id) ? r.steps : [...r.steps, step],
+          steps: r.steps.some((x) => x.id === step.id)
+            ? r.steps.map((x) => (x.id === step.id ? step : x))
+            : [...r.steps, step],
         })),
         onDone: (done) => {
           patchRun(key, (r) => ({
             ...r,
             status: done.status,
+            steps: done.steps?.length ? done.steps : r.steps,
             report: done.output_text,
-            reportStorage: done.report_storage || 'local',
+            reportUrl: done.report_url,
             error: done.error_message,
             tokens: done.tokens,
             latency_ms: done.latency_ms,
           }));
           if (done.status === 'succeeded') {
-            void openPreview(created.id, done.report_storage || 'local');
+            void openPreview(created.id, done.report_url);
           }
           refreshSessionsAfterAnswer();
           qc.invalidateQueries({ queryKey: ['stats'] });
@@ -284,17 +384,13 @@ export function AgentChatPage() {
     setDraftText(run.input);
   }
 
-  function downloadText(content: string, filename: string) {
-    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
   const activeSession = (sessions.data || []).find((s) => s.id === activeSessionId);
+  const activeRun = [...runs].reverse().find((r) => r.status === 'running' || r.status === 'queued') || null;
+  const activeLastStep = activeRun?.steps[activeRun.steps.length - 1];
+  const activeAction = activeLastStep?.status === 'running'
+    ? (activeLastStep.title || '正在推理…')
+    : '正在推理…';
+  const showLivePill = !pinnedToBottom && (Boolean(activeRun) || detachedHint);
 
   return (
     <div className="ac-layout">
@@ -367,7 +463,7 @@ export function AgentChatPage() {
             onClick={() => {
               if (previewTaskId) { setPreviewTaskId(null); return; }
               const last = [...runs].reverse().find((r) => r.taskId && r.status === 'succeeded');
-              if (last?.taskId) void openPreview(last.taskId, last.reportStorage);
+              if (last?.taskId) void openPreview(last.taskId, last.reportUrl);
               else toast('暂无可预览的报告', 'error');
             }}
           ><FileText /> 报告预览</button>
@@ -385,7 +481,7 @@ export function AgentChatPage() {
           上下文策略：仅将历史问答与压缩摘要投递给模型，历史调用工具的结果不会回灌；工具结果仅本次任务有效，避免 Token 超限。
         </div>
 
-        <div className="ac-flow" ref={scrollRef}>
+        <div className="ac-flow" ref={scrollRef} onScroll={handleFlowScroll}>
           {!runs.length && (
             <div className="ac-welcome">
               <div className="ac-welcome-mark">{agent?.type === 'general' ? <Sparkles size={24} /> : <Bot size={24} />}</div>
@@ -405,9 +501,9 @@ export function AgentChatPage() {
               ? `${(run.latency_ms / 1000).toFixed(1)}s`
               : `${run.latency_ms}ms`;
             const lastStep = run.steps[run.steps.length - 1];
-            const toolCount = run.steps.filter((s) => s.phase === 'Tool').length;
-            const currentAction = lastStep?.phase === 'Tool'
-              ? `调用 ${lastStep.title || '工具'}…`
+            const toolCount = run.steps.filter((s) => s.phase === 'Tool' || s.tool_name).length;
+            const currentAction = lastStep?.status === 'running'
+              ? (lastStep.title || '正在推理…')
               : '正在推理…';
             const isEditing = editingKey === run.key;
             return (
@@ -452,27 +548,27 @@ export function AgentChatPage() {
                         <span className="ac-status-detail">{toolCount ? ` · ${toolCount} 次工具调用` : ' · 正在准备'}</span>
                       </>
                     ) : run.status === 'failed' ? (
-                      <><span className="cc-glyph danger">✕</span><span>执行失败</span></>
+                      <><span className="cc-glyph danger">✕</span><span>执行失败</span>{run.retryOfTaskId && <span className="ac-status-detail"> · 重试任务</span>}</>
                     ) : (
                       <>
                         <Check size={14} className="cc-check" />
                         <span>完成</span>
+                        {run.retryOfTaskId && <Badge text="重试" />}
                         <span className="ac-status-detail">
                           {` · ${toolCount} 次工具调用 · ${run.tokens.toLocaleString()} tok · ${elapsed}`}
                           {run.taskId && ` · #${run.taskId.slice(0, 8)}`}
                         </span>
-                        {run.reportStorage === 'minio' && <span className="badge brand">MinIO</span>}
                       </>
                     )}
                   </div>
 
-                  <StageTrace steps={run.steps} activeStepId={running ? lastStep?.id : null} hideReport />
+                  <StageTrace steps={run.steps} activeStepId={running && lastStep?.status === 'running' ? lastStep.id : null} hideReport finished={!running} />
 
-                  {run.error && (
+                  {run.status === 'failed' && (
                     <div className="ac-error">
-                      <div className="ac-error-text">{run.error}</div>
+                      <div className="ac-error-text">{friendlyTaskError(run.error)}</div>
                       <button type="button" className="ac-retry-btn" onClick={() => void send(run.input, run.taskId)} disabled={submitting}>
-                        <RotateCcw size={12} /> 重试
+                        <RotateCcw size={12} /> 从此处重试
                       </button>
                     </div>
                   )}
@@ -482,19 +578,35 @@ export function AgentChatPage() {
                       <div className="ac-answer-head">
                         <span><Check size={13} className="cc-check" /> 最终答复</span>
                         <span className="inline-controls">
-                          {run.taskId && <button type="button" className="cc-link" onClick={() => void openPreview(run.taskId, run.reportStorage)}>
+                          {run.reportUrl && (
+                            <a className="cc-link" href={withInline(run.reportUrl)} target="_blank" rel="noreferrer">
+                              <ExternalLink size={12} /> 打开文件
+                            </a>
+                          )}
+                          {run.taskId && <button type="button" className="cc-link" onClick={() => void openPreview(run.taskId, run.reportUrl)}>
                             <FileText size={12} /> 右侧预览
                           </button>}
-                          <button type="button" className="cc-link" onClick={() => downloadText(run.report || '', `${run.taskId || 'report'}.md`)}>
-                            <Download size={12} /> 下载 .md
-                          </button>
+                          {run.reportUrl && (
+                            <a className="cc-link" href={run.reportUrl} download>
+                              <Download size={12} /> 下载 .md
+                            </a>
+                          )}
                           <button type="button" className="cc-link" onClick={() => void copyText(run.report || '')}>
                             <Copy size={12} /> 复制答复
                           </button>
                         </span>
                       </div>
+                      {run.reportUrl && (
+                        <div className="ac-report-link">
+                          <FileText size={13} />
+                          <a href={withInline(run.reportUrl)} target="_blank" rel="noreferrer" title="在新页面打开报告文件">
+                            报告文件链接
+                          </a>
+                          <span className="ac-report-link-hint">· 支持在线预览、下载与分享</span>
+                        </div>
+                      )}
                       <div className="cc-answer-body">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{run.report}</ReactMarkdown>
+                        <ReportMarkdown>{run.report}</ReportMarkdown>
                       </div>
                     </div>
                   )}
@@ -503,6 +615,25 @@ export function AgentChatPage() {
             );
           })}
         </div>
+
+        {showLivePill && (
+          <div className={`ac-live-pill ${activeRun ? 'is-running' : 'is-done'}`} role="status" aria-live="polite">
+            {activeRun ? (
+              <>
+                <Loader2 size={14} className="cc-spin" />
+                <span className="ac-live-pill-text">任务执行中 · {activeAction}</span>
+              </>
+            ) : (
+              <>
+                <Check size={14} />
+                <span className="ac-live-pill-text">任务已完成</span>
+              </>
+            )}
+            <button type="button" className="ac-live-pill-jump" onClick={jumpToLatest}>
+              <ArrowDown size={12} /> 回到最新
+            </button>
+          </div>
+        )}
 
         <div className="ac-composer">
           <span className="cc-prompt ac-composer-prompt">❯</span>
@@ -527,25 +658,47 @@ export function AgentChatPage() {
         </div>
       </main>
 
-      {/* 右侧：MinIO 报告预览 */}
+      {/* 右侧：报告文件预览 */}
       {previewTaskId && (
         <aside className="cc-preview">
           <div className="cc-preview-head">
             <span className="cc-preview-title"><FileText size={14} /> 报告预览</span>
             <span className="inline-controls">
-              <Badge text={previewStorage === 'minio' ? 'MinIO 对象存储' : '本地存储'} />
-              <button type="button" className="btn sm ghost" onClick={() => void downloadText(previewMd || '', `${previewTaskId}.md`)} disabled={!previewMd}>
-                <Download size={12} />
+              <a className="btn sm ghost" href={withInline(reportFileUrl(previewTaskId, previewReportUrl))} target="_blank" rel="noreferrer" title="在新页面打开报告文件">
+                <ExternalLink size={12} /> 打开
+              </a>
+              <a className="btn sm ghost" href={reportFileUrl(previewTaskId, previewReportUrl)} download title="下载报告文件">
+                <Download size={12} /> 下载
+              </a>
+              <button type="button" className="btn sm ghost" onClick={() => void copyPreviewShare()} disabled={!previewShareUrl} title="复制公开只读分享链接">
+                <Share2 size={12} /> 分享
               </button>
-              <button type="button" className="btn sm ghost" onClick={() => setPreviewTaskId(null)}><X size={14} /></button>
+              <button type="button" className="btn sm ghost" onClick={closePreview} title="关闭"><X size={14} /></button>
             </span>
           </div>
-          <div className="cc-preview-meta mono">task: {previewTaskId}</div>
+          <div className="cc-preview-meta">
+            <a
+              href={withInline(reportFileUrl(previewTaskId, previewReportUrl))}
+              target="_blank"
+              rel="noreferrer"
+              title={reportFileUrl(previewTaskId, previewReportUrl)}
+            >
+              <FileText size={11} /> 报告文件 · {previewTaskId.slice(0, 8)}.md
+            </a>
+          </div>
+          {previewShareUrl && (
+            <div className="report-share-bar">
+              <Share2 size={13} />
+              <span style={{ flex: 1 }}>公开只读分享已开启 · 有效期至 {previewShareExp.slice(0, 10)}</span>
+              <button type="button" className="btn sm ghost" onClick={() => void copyPreviewShare()} title="复制公开分享链接">复制</button>
+              <button type="button" className="btn sm ghost" onClick={() => void revokePreviewShare()}>撤销</button>
+            </div>
+          )}
           <div className="cc-preview-body">
             {previewLoading ? (
-              <div className="cc-preview-loading"><Loader2 size={16} className="cc-spin" /> 正在从存储读取报告…</div>
+              <div className="cc-preview-loading"><Loader2 size={16} className="cc-spin" /> 正在读取报告文件…</div>
             ) : previewMd ? (
-              <div className="cc-answer-body"><ReactMarkdown remarkPlugins={[remarkGfm]}>{previewMd}</ReactMarkdown></div>
+              <div className="cc-answer-body"><ReportMarkdown>{previewMd}</ReportMarkdown></div>
             ) : (
               <div className="cc-preview-loading">暂无报告内容</div>
             )}
