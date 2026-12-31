@@ -163,7 +163,7 @@ class Agent(Base, TimestampMixin):
     __tablename__ = "agents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     org_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
-    type: Mapped[str] = mapped_column(String(24), nullable=False)  # general|custom
+    type: Mapped[str] = mapped_column(String(24), nullable=False)  # 历史字段：Agent 已不再区分类型，统一为 standard
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     model_name: Mapped[str] = mapped_column(String(128), nullable=False)

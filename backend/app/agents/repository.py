@@ -10,12 +10,10 @@ class AgentsRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def list_agents(self, org_id: str | None = None, agent_type: str | None = None) -> list[Agent]:
+    async def list_agents(self, org_id: str | None = None) -> list[Agent]:
         stmt = select(Agent).where(Agent.is_deleted.is_(False))
         if org_id:
             stmt = stmt.where(Agent.org_id == org_id)
-        if agent_type:
-            stmt = stmt.where(Agent.type == agent_type)
         return list((await self.db.execute(stmt.order_by(desc(Agent.created_at)))).scalars().all())
 
     async def get_agent(self, agent_id: str) -> Agent | None:

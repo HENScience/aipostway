@@ -284,7 +284,6 @@ tr:hover td { background: #FAFBFF; }
   display: grid; place-items: center;
 }
 .agent-card-name { font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-card-type { font-size: 11px; color: var(--text-secondary); }
 .agent-card-desc {
   font-size: 12px; color: var(--text-secondary); line-height: 1.6; flex: 1;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 14px;

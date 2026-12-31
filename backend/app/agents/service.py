@@ -48,6 +48,8 @@ TASK_QUEUE_STALE_SECONDS = 600
 PROCESS_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
 MSG_TASK_INTERRUPTED = "服务重启或执行进程异常中断，任务已终止，请点击重试"
+STANDARD_AGENT_TYPE = "standard"  # Agent 不再区分通用/自定义，统一类型
+
 MSG_TASK_CANCELLED = "任务已手动暂停"
 MSG_QUEUE_TIMEOUT = "任务排队超时未被执行，请重新发起"
 
@@ -62,8 +64,6 @@ class AgentsService:
 
     async def create_agent(self, body, principal: Principal) -> Agent:
         self._check(principal, "agent:create")
-        if body.type == "general" and not principal.is_super_admin:
-            self._check(principal, "admin:manage")
         model = (
             await self.repo.db.execute(
                 select(ModelCatalog).where(
@@ -77,7 +77,7 @@ class AgentsService:
             raise NotFoundError(f"模型 {body.model_name} 不存在或未启用，请先在模型配置中添加")
         agent = Agent(
             org_id=principal.org_id,
-            type=body.type,
+            type=STANDARD_AGENT_TYPE,
             name=body.name,
             description=body.description,
             model_name=body.model_name,
@@ -126,11 +126,9 @@ class AgentsService:
         await self.repo.save(agent)
         return agent
 
-    async def list_agents(self, principal: Principal, agent_type: str | None = None) -> list[Agent]:
+    async def list_agents(self, principal: Principal) -> list[Agent]:
         self._check(principal, "agent:read")
-        return await self.repo.list_agents(
-            None if principal.is_super_admin else principal.org_id, agent_type
-        )
+        return await self.repo.list_agents(None if principal.is_super_admin else principal.org_id)
 
     async def add_resource(self, agent_id: str, body, principal: Principal) -> AgentResource:
         self._check(principal, "agent:create")

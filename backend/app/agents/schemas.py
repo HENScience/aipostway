@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field
 
 
 class AgentCreate(BaseModel):
-    type: str = Field(pattern="^(general|custom)$")
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=2000)
     model_name: str = Field(min_length=1, max_length=128)

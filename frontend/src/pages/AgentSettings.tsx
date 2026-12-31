@@ -930,7 +930,7 @@ export function AgentSettingsPage() {
 
         <div className="settings-body">
           {section === 'basic' && (
-            <Card title="基础配置" sub={agent ? `${agent.type === 'general' ? '通用 Agent' : '自定义 Agent'} · ${agent.model_name || '未绑定模型'}` : ''}
+            <Card title="基础配置" sub={agent ? (agent.model_name || '未绑定模型') : ''}
               actions={agent && <Badge status={agent.status} />}>
               {agent ? (
                 <>

@@ -10,7 +10,7 @@
 AIPostway 是面向**企业内部**的统一 AI 大模型网关与应用平台。企业只需在平台上配置模型厂商信息（Base URL、API Key 等），即可统一获得：
 
 - 多厂商模型的统一接入、路由、计量与审计；
-- 通用 Agent 与用户自定义 Agent 的任务编排、工具调用与报告产出；
+- Agent 任务编排、工具调用与报告产出；
 - MCP / Skill 能力扩展；
 - 企业知识库（页面先行，检索与向量化后续实现）；
 - 面向开发者的 REST API 与 CLI；
@@ -176,8 +176,7 @@ stateDiagram-v2
 - **Function Calling**：仅支持真实模型厂商；OpenAI 兼容协议使用 `tools/tool_choice=auto`，Anthropic 使用 `tools/tool_use` 并归一化。已移除本地演示模型与所有 `mock-` 前缀模型（迁移 `0003_remove_mock`），Agent 必须绑定真实模型方可执行任务。
 - **会话与记忆隔离**（迁移 `0005_agent_sessions`）：`agent_sessions` 保存会话标题、压缩摘要 `summary` 与已压缩轮数 `compressed_task_count`；`build_context_messages` 仅从历史成功任务提取 `user/assistant` 问答文本，不注入任何 `tool`/`tool_calls` 消息；本次任务的工具消息带 `_task_id` 标记并在 `reason_node` 入口严格过滤；上下文超过模型预算时调用模型压缩较早问答为长期摘要，保留最近两轮原文；任务成功后调用 `auto_title_session` 为默认「新建会话」自动命名。
 - **真实工具集**：`calculator`（AST 安全求值）、`analyze_text`（CSV/JSON/文本统计与 3σ 异常检测）、`http_get`（SSRF 防护）、`list_files` / `read_file`（工作区路径越界防护）、`get_table_models`（表模型、中文字段词典与数据库方言）、`query_data_table`（已加载库表受控只读条件查询）、`generate_semantic_sql`（按业务字段生成语义 SQL 并获取目标库方言与物理字段映射）、`query_dataset_sql`（翻译为可执行只读 SQL，经授权表/字段白名单校验后真实查询）、`save_report`、`search_knowledge`、`get_skill_spec` 及已注册 MCP Server 的 `tools/call`。
-- **通用 Agent**：自主分析用户输入 → 按需调用真实工具获取证据 → 基于真实结果输出结构化 Markdown 报告。
-- **自定义 Agent**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号），在沙箱中执行数据分析并生成报告。
+- **Agent（不再区分通用/自定义）**：用户配置 system prompt、绑定模型、选择工具/MCP/Skill、上传数据文件或配置数据库表连接（只读账号）；执行时自主分析用户输入 → 按需调用真实工具获取证据 → 在沙箱中执行数据分析并输出结构化 Markdown 报告。
 - **数据接入与语义 SQL 查数**（迁移 `0010_agent_data_sources`、`0011_data_source_meta`）：页面按「上面数据源列表 → 创建数据集 → 下面数据表列表与维护」组织。上传 Excel/CSV/JSON/TXT 时真实解析并导入平台 **ClickHouse**（`aipostway_data` 库，表名为 agent+文件名确定性映射），同名文件再次上传直接覆盖式更新该 ClickHouse 表，并同步已创建表模型（保留用户维护的数据描述与字段中文）。数据库直连支持 ClickHouse / PostgreSQL / MySQL / Oracle（thin 直连）/ SAP HANA（hdbcli 直连）/ SQL Server / SQLite，凭据加密存储，保存前真实测试连通性；数据源表数量展示源库只读表数，`loaded_table_count` 展示平台已加载表模型数。**Hive 数仓**仅支持离线迁移导入 ClickHouse（迁移 `0014_agent_import_jobs`）：支持按表分区范围/分区值抽取、分区级覆盖替换，以及数据保留策略（保留最近 N 个分区与/或保留分区范围，导入后自动清理 ClickHouse 历史分区），任务由 Worker 后台异步分批写入并记录进度，中断后可重新发起。
 - **可插拔方言层**（`backend/app/agents/sql_dialects.py`）：`BaseSqlDialect` 统一定义连接、目录、字段、只读查询与 SQL 闸门契约，各数据库以独立子类实现并注册到 `DIALECT_REGISTRY`；通用查询/分页/表描述逻辑与驱动解耦，新增数据库只需新增方言子类。所有方言连接级只读（PG `default_transaction_read_only=on`、MySQL 会话只读、SQLite `mode=ro`、ClickHouse `readonly=1`）+ SQL 只读闸门，仅放行单条 `SELECT`/`WITH`，禁止修改、删除等危险操作。
 - **两阶段 SQL 推理**：用户提出查数问题时，模型先依据数据描述与业务字段中文词典调用 `generate_semantic_sql` 产出中文业务口径的「语义 SQL」，并获取目标数据源的数据库类型、方言规则与物理字段映射；再调用 `query_dataset_sql` 生成对应数据库方言的可执行只读 SQL，后端执行只读闸门、授权表与字段白名单校验、行数上限（≤500）后真实查询。系统提示词与 `get_table_models` 均明确标注每个数据源的数据库类型与方言差异。字段中文与数据描述仅存于平台 `agent_resources.meta_json.field_meta`，绝不回写源端数据库。
@@ -241,10 +240,10 @@ v1.0 交付：知识库 CRUD、文件元数据与上传占位、授权配置、�
 | `model_catalog` | provider_id, model_name, display_name, context_length, max_output_tokens, context_source, output_source, input_price, output_price, enabled | 模型目录；长度按上游元数据/内置规格/默认值探测并记录来源，`max_output_tokens` 控制单次输出/报告上限 |
 | `apps` | name, org_id, rate_limit_rpm, token_quota | 调用方应用 |
 | `gateway_call_log` | request_id, org_id, app_id, user_id, model_id, prompt_tokens, completion_tokens, cost, latency_ms, status, error_code | 计量与审计 |
-| `agents` | type(general/custom), name, description, model_id, system_prompt, config_json, status | Agent 定义 |
+| `agents` | type(历史字段，现统一 standard), name, description, model_id, system_prompt, config_json, status | Agent 定义 |
 | `agent_data_sources` | agent_id, name, db_type, host, port, database, username, encrypted_password, masked_password, file_path, meta_json, status, last_error, last_checked_at | Agent 数据源（ClickHouse / PostgreSQL / MySQL / Oracle / SAP HANA / Hive / SQL Server / SQLite / 兼容旧本地文件），凭据加密保存，仅用于只读探测与查询；Hive 在 meta_json 记录迁移到 ClickHouse 的表清单 |
 | `agent_import_jobs` | agent_id, source_id, job_type, status, progress, total_rows, imported_rows, config_json, summary_json, error_message, started_at, finished_at | Hive 离线迁移任务：记录抽取范围、进度与结果，Worker 后台执行、重启后回收中断任务 |
-| `agent_resources` | agent_id, data_source_id, resource_type(file/db), name, uri, meta_json | 自定义 Agent 数据表；支持数据描述（meta_json.description，供模型判断是否采用）、字段类型/源注释抽取与 meta_json.field_meta 可编辑字段中文词典 |
+| `agent_resources` | agent_id, data_source_id, resource_type(file/db), name, uri, meta_json | Agent 数据表；支持数据描述（meta_json.description，供模型判断是否采用）、字段类型/源注释抽取与 meta_json.field_meta 可编辑字段中文词典 |
 | `agent_knowledge` | agent_id, title, source_type(pdf/md/manual), content, chunk_count, meta_json | Agent 专属知识模板与手动条目，供 `search_agent_knowledge` 检索 |
 | `report_shares` | task_id, token, expires_at, revoked | 审计报告公开只读分享令牌（7 天有效） |
 | `agent_tasks` | agent_id, status, input_json, output_doc_path, tokens, latency_ms, error | 任务 |
@@ -324,6 +323,6 @@ Windows 环境：**使用 WSL2 运行 Docker Compose**，在 WSL 发行版中 cl
 | M0 基线 | 架构文档、功能说明、Ardot 产品图 | 三份基线评审通过 |
 | M1 平台骨架 | Docker Compose、认证/RBAC/组织、基础设施、前端布局与仪表盘 | 一键启动、健康检查通过、登录可用 |
 | M2 模型网关 | 厂商/多 Key/模型同步/代理/计量/统计 | 配置厂商后可在「模型配置 → 模型调用调试」页签完成一次真实模型调用并产生统计 |
-| M3 Agent 与审计 | 通用/自定义 Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、阶段 SSE 流式输出、步骤可回放、报告可下载 |
+| M3 Agent 与审计 | Agent、任务轨迹与报告、MCP/Skill 注册 | 任务异步执行、阶段 SSE 流式输出、步骤可回放、报告可下载 |
 | M4 开放能力 | REST API、CLI、OpenAPI 文档、API Key 授权 | 外部脚本可通过 API Key 调用模型与 Agent |
 | M5 知识库深化 | 解析、关键词/实体/事件抽取、Embedding、pgvector 检索、Agent 挂载 | 检索召回可用，Agent 可引用知识库 |

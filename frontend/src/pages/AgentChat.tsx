@@ -823,10 +823,9 @@ export function AgentChatPage() {
             aria-label="展开会话列表"
             title="会话列表"
           ><PanelLeftOpen size={16} /></button>
-          <div className="ac-header-icon">{agent?.type === 'general' ? <Sparkles size={15} /> : <Bot size={15} />}</div>
+          <div className="ac-header-icon"><Bot size={15} /></div>
           <div className="ac-header-title">
             <span className="ac-header-name">{agent?.name || '加载中…'}</span>
-            {agent && <Badge text={agent.type === 'general' ? '通用 Agent' : '自定义 Agent'} />}
             <span className="ac-header-sub">{agent?.model_name || agent?.description || ''}</span>
           </div>
           <div className="ac-header-tags">
@@ -860,7 +859,7 @@ export function AgentChatPage() {
         <div className="ac-flow" ref={scrollRef} onScroll={handleFlowScroll}>
           {!runs.length && (
             <div className="ac-welcome">
-              <div className="ac-welcome-mark">{agent?.type === 'general' ? <Sparkles size={24} /> : <Bot size={24} />}</div>
+              <div className="ac-welcome-mark"><Bot size={24} /></div>
               <h2>{activeSession?.title || '新建会话'}</h2>
               <p>输入一个问题，我会自主规划、调用真实工具并生成报告；回答结束后将自动为会话命名。</p>
               <div className="ac-suggestions">

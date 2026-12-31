@@ -74,11 +74,10 @@ def _svc(db: AsyncSession) -> AgentsService:
 
 @router.get("", response_model=list[AgentOut])
 async def list_agents(
-    type: str | None = None,
     p: Principal = Depends(require_permission("agent:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return await _svc(db).list_agents(p, type)
+    return await _svc(db).list_agents(p)
 
 
 @router.post("", response_model=AgentOut, status_code=201)

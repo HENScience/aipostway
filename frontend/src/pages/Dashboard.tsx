@@ -110,7 +110,7 @@ export function DashboardPage() {
             </div>
           </StateView>
         </Card>
-        <Card title="最新 Agent 任务" sub="最近执行的通用与自定义 Agent 任务">
+        <Card title="最新 Agent 任务" sub="最近执行的 Agent 任务">
           <StateView loading={tasks.isLoading} error={tasks.error} empty={!tasks.data?.length}>
             <div className="table-wrap">
               <table>

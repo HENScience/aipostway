@@ -1,6 +1,6 @@
 # AIPostway
 
-面向企业内部使用的 AI 大模型网关与 Agent 平台。通过简单配置模型厂商信息，即可统一接入多家大模型，并使用模型网关、通用/自定义 Agent、MCP 与 Skill、企业知识库、任务审计、API/CLI 以及用户·角色·组织授权能力。
+面向企业内部使用的 AI 大模型网关与 Agent 平台。通过简单配置模型厂商信息，即可统一接入多家大模型，并使用模型网关、Agent、MCP 与 Skill、企业知识库、任务审计、API/CLI 以及用户·角色·组织授权能力。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](./backend/pyproject.toml)
@@ -15,7 +15,7 @@
 | --- | --- |
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
 | **模型配置** | 单一模块整合厂商/Key 与网关调用：多厂商接入（OpenAI 兼容 / Anthropic）、多 API Key 池（权重、探活、故障转移）、模型目录同步与增删改、在线调试、流式 SSE、调用日志、三层限流与 Token 计量 |
-| **Agents** | 统一卡片列表（含通用/自定义 Agent）；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；任务完成后报告 Markdown 归档到 MinIO 对象存储，并在对话框右侧直接预览/下载；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
+| **Agents** | 统一卡片列表；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；任务完成后报告 Markdown 归档到 MinIO 对象存储，并在对话框右侧直接预览/下载；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |

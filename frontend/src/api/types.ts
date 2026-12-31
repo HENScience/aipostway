@@ -92,7 +92,6 @@ export interface CallLog {
 
 export interface Agent {
   id: string;
-  type: 'general' | 'custom';
   name: string;
   description: string;
   model_name: string;
