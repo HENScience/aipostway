@@ -1,6 +1,6 @@
 # AIPostway
 
-面向企业内部使用的 AI 大模型网关与 Agent 平台。通过简单配置模型厂商信息，即可统一接入多家大模型，并使用模型网关、Agent、MCP 与 Skill、企业知识库、任务审计、API/CLI 以及用户·角色·组织授权能力。
+面向企业内部使用的 AI 大模型网关与 Agent 平台。通过简单配置模型厂商信息，即可统一接入多家大模型；内置**数据分析 DataAgent** 与**通用 Agent** 双能力，配合模型网关、MCP 与 Skill、企业知识库、任务审计、API/CLI 以及用户·角色·组织授权能力，让企业内部数据与知识真正被 Agent 用起来。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](./backend/pyproject.toml)
@@ -15,11 +15,46 @@
 | --- | --- |
 | **仪表盘** | 模型请求量、Token 消耗、成本估算、平均延迟、Agent 任务成功率与应用统计 |
 | **模型配置** | 单一模块整合厂商/Key 与网关调用：多厂商接入（OpenAI 兼容 / Anthropic）、多 API Key 池（权重、探活、故障转移）、模型目录同步与增删改、在线调试、流式 SSE、调用日志、三层限流与 Token 计量 |
-| **Agents** | 统一卡片列表；点击进入 Claude Code 式对话执行页，基于 LangGraph 的自主 `推理 ↔ 真实工具执行` 循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），SSE 流式展示模型推理、真实工具名、入参和返回结果，点击任意步骤可折叠展开明细；任务完成后报告 Markdown 归档到 MinIO 对象存储，并在对话框右侧直接预览/下载；Agent 设置页可编辑名称、描述、System Prompt、绑定模型与最大执行步骤数（1~64），并提供按时间、会话 ID 与状态筛选的审计及结果文档。内置工具含安全计算器、CSV/JSON/文本统计分析、HTTP GET、工作区文件读写、报告落盘、知识库检索、Skill 规范查询与 MCP `tools/call` 代理 |
+| **Agents** | **一个 Agent，两种形态都强**：既是**数据分析 DataAgent**（对话即取数、真实 SQL 查库出结论），也是**通用 Agent**（自主规划、调用工具、交付报告）。DataAgent 侧：文件上传自动入 ClickHouse，或只读直连 PostgreSQL / MySQL / Oracle / SAP HANA / ClickHouse / SQL Server / SQLite，Hive 数仓按分区离线迁移；表模型 + 中文字段词典 + 数据描述让模型懂业务口径；两阶段语义 SQL（口径 SQL → 方言翻译 → 只读闸门与表白名单校验）真实查询并给出结果表。通用侧：LangGraph 驱动的 `推理 ↔ 真实工具执行` 循环，内置计算、统计分析、HTTP、文件读写、报告落盘、知识库、Skill 与 MCP 工具，隔离沙箱执行。统一采用 Claude Code 式 SSE 流式轨迹、会话管理与上下文压缩、失败重试、报告归档 MinIO 在线预览/下载/分享、按会话与状态筛选的任务审计 |
 | **MCP 与 Skill** | MCP Server 注册与 `tools/list` 拉取、工具粒度授权；Skill 参数 schema 管理 |
 | **企业知识库** | 知识库与文档元数据管理（当前为页面骨架，解析/抽词/Embedding/向量检索后续实现） |
 | **API 与 CLI** | 自动生成 OpenAPI 文档；`X-API-Key` 出站凭证；配套 CLI 工具 |
 | **组织与权限** | RBAC 权限点 + 资源级授权（`resource_grants`），覆盖 Agent、知识库等资源 |
+
+## Agent 能力：数据分析 DataAgent × 通用 Agent
+
+> 一个 Agent 同时具备**数据分析专家**与**通用智能体**两种能力，无需按类型分流：有问题就问、有数据就查、要报告就出。
+
+### 数据分析 DataAgent：对话即取数，结论有据可查
+
+| 能力 | 说明 |
+| --- | --- |
+| **多源数据接入** | 上传 Excel / CSV / JSON / TXT 自动解析入 ClickHouse（同名文件覆盖更新）；只读直连 PostgreSQL / MySQL / Oracle / SAP HANA / ClickHouse / SQL Server / SQLite；**Hive 数仓**支持离线迁移至 ClickHouse，可按分区范围或分区值导入、分区级覆盖替换，并设置保留最近 N 个分区/保留分区范围自动清理旧数据 |
+| **懂业务的数据模型** | 每张接入表自动生成**表模型**，可维护数据描述与**中文字段词典**（字段中文名、类型、主键、源注释），让模型按企业业务口径理解数据，而不是靠猜列名 |
+| **两阶段语义 SQL** | 模型先按中文业务口径生成**语义 SQL**，再结合目标库方言（PostgreSQL / MySQL / Oracle / SAP HANA / ClickHouse / SQL Server / SQLite）翻译为可执行 SQL，方言差异自动适配 |
+| **真实只读查询** | 数据库连接级只读 + SQL 只读闸门（仅放行单条 `SELECT` / `WITH`）+ 授权表与字段白名单 + 行数上限（≤500），数字来自真实查询结果，附带执行 SQL 与结果表格，**不编造数据** |
+| **结果可视与可追溯** | 数据预览支持条件筛选与分页；查数结果直接以表格呈现，SQL 两步展示（语义 SQL / 可执行 SQL）便于业务与技术人员核对 |
+
+### 通用 Agent：能规划、会用工具、可交付
+
+- **自主多步推理**：基于 LangGraph 的 `推理 ↔ 真实工具执行` 完整循环（OpenAI `tools` / Anthropic `tool_use` Function Calling），按需拆解任务、调用工具、纠偏重试，而非单轮问答。
+- **真实工具集**：安全计算器、CSV/JSON/文本统计分析、HTTP GET（SSRF 防护）、工作区文件读写、报告落盘、知识库检索、Skill 规范查询，以及已注册 MCP Server 的 `tools/call` 代理。
+- **隔离代码沙箱**：bubblewrap / Landlock 内核级隔离 + 降权运行 + 断网 + 超时熔断，数据分析代码只在任务专属沙箱中执行。
+- **可交付的报告**：Markdown 报告自动归档 MinIO 对象存储，对话框右侧直接预览、下载与分享，链接不暴露存储路径。
+- **接近编码工具的对话体验**：SSE 流式执行轨迹，步骤可折叠展开思考 / 调用 / 结果明细；多轮会话、自动命名、上下文压缩、编辑重发与失败轮次「从此处重试」。
+
+### 为什么选 AIPostway 的 Agent
+
+| 对比维度 | 通用对话机器人 / 传统 BI | AIPostway Agent |
+| --- | --- | --- |
+| **数据怎么来** | 只聊天没有数据，或只能看固定报表 | 上传文件 / 直连 7 类数据库 / Hive 离线迁移，统一进平台受控查询 |
+| **模型懂不懂业务** | 只看到英文列名，口径靠用户解释 | 表模型 + 中文字段词典 + 数据描述 + 业务知识库，口径即上下文 |
+| **答案可信度** | 容易凭空生成数字 | 语义 SQL → 方言 SQL → 只读闸门 → 白名单校验，真实查库、SQL 可核对 |
+| **能否办完事** | 只会输出文字 | 多步规划 + 真实工具 + 沙箱执行 + 报告落盘，一次对话交付结果 |
+| **企业可控性** | 黑盒调用、难以审计 | Agent / 数据源 / 数据表模型全部可视化配置，任务轨迹逐步回放、审计可查，报告分享可控 |
+| **模型选择** | 绑定单一厂商 | 多厂商多 Key 统一网关接入，按 Agent 绑定模型，成本与延迟可观测 |
+
+> 实现细节见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) 与 [docs/PRD.md](./docs/PRD.md)。
 
 ## 技术栈
 
