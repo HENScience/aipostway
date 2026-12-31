@@ -12,9 +12,22 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from app.agents.tools import execute_tool_call
+from app.agents.db_connector import DIALECT_SPECS as _DIALECT_SPECS
+from app.agents.tools import (
+    MAX_SQL_RESULT_CHARS, SQL_RESULT_TOOLS, compact_observation_for_model, execute_tool_call,
+)
+from app.core.redis import is_task_cancelled, take_task_instructions
 from app.core.text_clean import has_control_markup, sanitize_model_text
 from app.gateway.schemas import ChatRequest
+
+
+class TaskCancelledError(Exception):
+    """用户手动暂停任务，worker 应安全收束并保留已完成轨迹。"""
+
+
+async def _check_cancelled(state: AgentState) -> None:
+    if await is_task_cancelled(state.get("task_id", "")):
+        raise TaskCancelledError("任务已手动暂停")
 
 
 class AgentState(TypedDict):
@@ -84,6 +97,10 @@ def _tool_title(name: str, args: dict) -> str:
         return f"请求 {str(a.get('url') or '')[:70]}"
     if name == "get_skill_spec":
         return f"查看 Skill 规范 {str(a.get('name') or '')[:40]}"
+    if name == "generate_semantic_sql":
+        return "依据业务字段生成语义 SQL"
+    if name == "query_dataset_sql":
+        return "生成可执行 SQL 并只读查询数据集"
     if name.startswith("search_"):
         return f"检索知识：{str(a.get('query') or '')[:48]}"
     if name.startswith("mcp__"):
@@ -104,17 +121,62 @@ def _system_instruction(state: AgentState) -> str:
         "工具调用只能使用平台标准 Function Calling 接口，严禁在正文里编写 <tool_call>、<param_key>、<param_value> 等 XML 标记，也不要输出 @image#、@long-text、<long_text_quote> 等控制符。",
         "单次 http_get 请求的 URL 不超过 2000 字符；批量查询代码时每组不超过 20 个，分批调用并逐步核对真实返回内容。",
     ]
+    mcp_tool_names = [
+        s["function"]["name"] for s in state["tool_schemas"]
+        if str(s.get("function", {}).get("name", "")).startswith("mcp__")
+    ]
+    if mcp_tool_names:
+        parts.append(
+            "本轮用户通过输入框引用了外部 MCP 服务工具（名称以 mcp__ 开头）：参数以工具 schema 为准；"
+            "若调用提示工具不存在或参数校验失败，说明第三方服务可能已变更，请如实说明并改用其他可用工具，禁止编造调用结果。"
+        )
     if state["resources"]:
         res = []
         for r in state["resources"]:
             meta = r.get("meta_json") or {}
-            detail = ""
+            if meta.get("enabled") is False:
+                continue
+            db_type = str(meta.get("db_type") or "file")
+            dialect = _DIALECT_SPECS.get(db_type, {})
+            detail = f"，数据库类型：{dialect.get('label', db_type)}"
             if meta.get("rows") is not None:
-                detail = f"，{meta['rows']} 行 × {meta.get('columns', 0)} 列，字段 {meta.get('fields', [])}"
-            res.append(f"{r['name']}({r['resource_type']}:{r['uri']}{detail})")
+                detail = f"，{meta['rows']} 行 × {meta.get('columns', 0)} 列"
+            desc = str(meta.get("description") or "")
+            if desc:
+                detail += f"，数据描述：{desc[:200]}"
+            elif meta.get("source_comment"):
+                detail += f"，表说明：{str(meta['source_comment'])[:120]}"
+            fm = meta.get("field_meta") or {}
+            mapping = []
+            for f in (meta.get("fields") or [])[:60]:
+                info = fm.get(f) if isinstance(fm, dict) else {}
+                label = (info or {}).get("label_zh") or (info or {}).get("source_comment") or ""
+                note = (info or {}).get("description") or ""
+                mapping.append(f"{f}→{label}" + (f"（{note}）" if note else "") if label else f)
+            if mapping:
+                detail += "，字段中文词典：" + "；".join(mapping)
+            res.append(f"{meta.get('display_name') or r['name']}({r['resource_type']}:{r['uri']}{detail})")
+        if res:
+            parts.append(
+                "已授权数据表、数据描述与字段中文词典（请依据数据描述判断该表是否与服务问题相关，决定是否采用；用户维护的中文名/说明代表业务口径，统计时必须按此理解字段含义）："
+                + "; ".join(res)[:8000]
+                + "；使用 get_table_models 查看完整字段词典、数据描述与各数据源的数据库类型；query_data_table 按条件只读查询；"
+                + "数据源中的表仅支持只读查询，严禁尝试修改、删除、写入源库表或执行任何危险 SQL；"
+                + "本地文件也可使用 list_files 查看路径，再用 read_file / analyze_text 分析真实数据。"
+            )
+        dialect_lines = [
+            f"- {k}（{v['label']}）：{v['hint']}"
+            for k, v in _DIALECT_SPECS.items()
+            if k != "file"
+        ]
         parts.append(
-            "已授权数据资源：" + "; ".join(res)
-            + "；读取时先用 list_files 查看路径，再用 read_file / analyze_text 分析真实数据。"
+            "涉及数据表查数/统计问题时，严格按两阶段 SQL 流程执行：\n"
+            "1) 先调用 generate_semantic_sql：依据用户问题、数据描述与业务字段中文词典，用中文业务名写出只读「语义 SQL」，"
+            "同时获取各目标表的数据库类型、方言规则与物理字段映射；\n"
+            "2) 再调用 query_dataset_sql：把语义 SQL 翻译为该数据源实际数据库方言的可执行只读 SQL 并传入 semantic_sql 与 sql 真实查询，"
+            "严禁编造查询结果；仅支持 SELECT / WITH，仅可引用已授权表与字段。\n"
+            "各数据库方言规则（生成可执行 SQL 时必须与目标表的数据库类型一致）：\n"
+            + "\n".join(dialect_lines)
         )
     return "\n".join(parts)
 
@@ -131,9 +193,14 @@ async def _record(
     if not step_id:
         state["step_no"] += 1
     state["tokens"] += tokens
+    # 查数类工具保留完整 SQL 参数与结果 JSON，供前端展示语义 SQL、实际执行 SQL 与结果表格
+    if tool_name in SQL_RESULT_TOOLS:
+        act_text, obs_text = action[:16000], observation[:MAX_SQL_RESULT_CHARS]
+    else:
+        act_text, obs_text = action[:6000], observation[:12000]
     return await state["on_step"](
         state["step_no"], phase,
-        thought[:6000], action[:6000], observation[:12000], tokens, latency_ms,
+        thought[:6000], act_text, obs_text, tokens, latency_ms,
         step_id=step_id,
         status=status,
         round=state["rounds"],
@@ -142,8 +209,21 @@ async def _record(
     )
 
 
+async def _inject_appended_instructions(state: AgentState) -> None:
+    """把用户在任务执行中追加的新要求注入下一轮推理上下文，并留下可见轨迹。"""
+    for text in await take_task_instructions(state.get("task_id", "")):
+        state["messages"] = state["messages"] + [{
+            "role": "user",
+            "content": "用户在当前任务执行过程中补充了新要求，请务必在后续推理与最终答复中纳入：\n" + text,
+        }]
+        await _record(state, "Think", text, "", "", 0, 0,
+                      title=f"追加要求：{_short_title(text, '新要求')}")
+
+
 async def reason_node(state: AgentState) -> AgentState:
     """模型自主思考并决定是否发起工具调用；无工具调用时输出即最终答复。"""
+    await _check_cancelled(state)
+    await _inject_appended_instructions(state)
     started = time.perf_counter()
     current_round = state["rounds"] + 1
     state["need_correction"] = False
@@ -163,6 +243,7 @@ async def reason_node(state: AgentState) -> AgentState:
         state["principal"],
         state["tool_schemas"],
     )
+    await _check_cancelled(state)
     content = resp.get("content") or ""
     calls = resp.get("tool_calls") or []
     tokens = int(resp.get("usage", {}).get("total_tokens", 0))
@@ -215,20 +296,25 @@ async def tool_node(state: AgentState) -> AgentState:
         return state
     tool_messages: list[dict] = []
     for call in calls:
+        await _check_cancelled(state)
         started = time.perf_counter()
         name = call["name"]
         args = call.get("arguments") or {}
-        action = f"{name}({json.dumps(args, ensure_ascii=False, default=str)[:800]})"
+        # SQL 相关工具保留完整语句，便于前端直接展示语义 SQL 与可执行 SQL
+        action_limit = 16000 if name in SQL_RESULT_TOOLS else 800
+        action = f"{name}({json.dumps(args, ensure_ascii=False, default=str)[:action_limit]})"
         pending_id = await _record(
             state, "Action", "", action, "", 0, 0,
             status="running", tool_name=name, title=_tool_title(name, args),
         )
         observation, ok = await execute_tool_call(state["tool_executors"], name, args)
+        await _check_cancelled(state)
         tool_messages.append({
             "role": "tool",
             "tool_call_id": call.get("id", ""),
             "name": name,
-            "content": observation,
+            # 模型侧压缩为合法 JSON；完整结果随轨迹落盘供前端表格展示
+            "content": compact_observation_for_model(name, observation),
             "_task_id": state.get("task_id", ""),
         })
         await _record(
@@ -245,6 +331,7 @@ async def tool_node(state: AgentState) -> AgentState:
 
 async def finish_node(state: AgentState) -> AgentState:
     """达到最大轮次时基于真实轨迹收束回答，不额外制造固定阶段。"""
+    await _check_cancelled(state)
     if state["report"]:
         return state
     started = time.perf_counter()

@@ -92,8 +92,10 @@ export function Layout({ user, onLogout }: { user: { display_name: string; email
     toast('已退出登录', 'success');
   }
 
+  const isChatPage = /^\/agents\/[^/]+$/.test(loc.pathname);
+
   return (
-    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
+    <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}${isChatPage ? ' is-chat-route' : ''}`}>
       <aside className="sidebar" aria-label="主导航">
         <div className={`brand-row ${collapsed ? 'centered' : ''}`}>
           <div className="brand-mark">A</div>
@@ -150,7 +152,7 @@ export function Layout({ user, onLogout }: { user: { display_name: string; email
             </button>
           </div>
         </header>
-        <main className="page-content">
+        <main className={`page-content${isChatPage ? ' is-chat' : ''}`}>
           <Outlet />
         </main>
       </div>

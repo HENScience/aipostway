@@ -85,24 +85,27 @@ def _parse_excel(raw: bytes, ext: str) -> tuple[list[dict[str, Any]], list[str],
     return rows, headers, {"format": "excel", "sheet": sheet_name}
 
 
-def parse_tabular_file(raw: bytes, filename: str) -> dict[str, Any]:
-    """解析 Excel/CSV/JSON/TXT 数据文件，返回结构化摘要与可读文本预览。"""
+def parse_tabular_rows(raw: bytes, filename: str) -> tuple[list[dict[str, Any]], list[str], dict]:
+    """解析 Excel/CSV/JSON/TXT 数据文件，返回全部行、字段名与格式信息。"""
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("文件超过 20MB 上限")
     ext = Path(filename).suffix.lower()
     if ext in (".csv", ".tsv", ".txt"):
-        rows, fields, extra = _parse_csv(raw)
-    elif ext == ".json":
-        rows, fields, extra = _parse_json(raw)
-    elif ext in (".xlsx", ".xls"):
-        rows, fields, extra = _parse_excel(raw, ext)
-    else:
-        raise ValueError("仅支持 .xlsx / .xls / .csv / .tsv / .json / .txt 数据文件")
+        return _parse_csv(raw)
+    if ext == ".json":
+        return _parse_json(raw)
+    if ext in (".xlsx", ".xls"):
+        return _parse_excel(raw, ext)
+    raise ValueError("仅支持 .xlsx / .xls / .csv / .tsv / .json / .txt 数据文件")
 
+
+def parse_tabular_file(raw: bytes, filename: str) -> dict[str, Any]:
+    """解析 Excel/CSV/JSON/TXT 数据文件，返回结构化摘要与可读文本预览。"""
+    rows, fields, extra = parse_tabular_rows(raw, filename)
     numeric = _numeric_stats(rows, fields)
     preview = json.dumps(rows[:5], ensure_ascii=False, default=str)[:2500]
     return {
-        "file_ext": ext,
+        "file_ext": Path(filename).suffix.lower(),
         "rows": len(rows),
         "columns": len(fields),
         "fields": fields,
@@ -113,7 +116,7 @@ def parse_tabular_file(raw: bytes, filename: str) -> dict[str, Any]:
 
 
 def parse_document_text(raw: bytes, filename: str) -> tuple[str, str]:
-    """解析 PDF/MD/TXT 文档为纯文本，返回 (文本, 来源类型)。"""
+    """解析 PDF/DOCX/MD/TXT 文档为纯文本，返回 (文本, 来源类型)。"""
     if len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("文件超过 20MB 上限")
     ext = Path(filename).suffix.lower()
@@ -126,11 +129,21 @@ def parse_document_text(raw: bytes, filename: str) -> tuple[str, str]:
             pages.append(page.extract_text() or "")
         text = "\n\n".join(pages)
         source_type = "pdf"
+    elif ext == ".docx":
+        from docx import Document
+
+        doc = Document(io.BytesIO(raw))
+        lines = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                lines.append(" | ".join(cell.text.strip() for cell in row.cells))
+        text = "\n".join(lines)
+        source_type = "docx"
     elif ext in (".md", ".markdown", ".txt"):
         text = _decode_text(raw)
         source_type = "md"
     else:
-        raise ValueError("知识模板仅支持 .pdf / .md / .markdown / .txt 文件")
+        raise ValueError("知识文件仅支持 .pdf / .docx / .md / .markdown / .txt 文件")
     text = re.sub(r"\r\n?", "\n", text)
     return text[:MAX_PARSE_CHARS].strip(), source_type
 

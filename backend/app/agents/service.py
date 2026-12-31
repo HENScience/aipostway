@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import socket
 import time
 import uuid
+from contextlib import suppress
+from datetime import datetime, timezone
 from pathlib import Path
 
 from langgraph.errors import GraphRecursionError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from app.agents.graph import _system_instruction, build_agent_graph
+from app.agents.chat_attachments import (
+    build_attachments_context, format_skill_context, resolve_attachments,
+)
+from app.agents.graph import TaskCancelledError, _system_instruction, build_agent_graph
 from app.agents.memory import auto_title_session, build_context_messages, ensure_session, touch_session
 from app.agents.repository import AgentsRepository
 from app.agents.tools import build_tool_registry
@@ -18,16 +25,31 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ForbiddenError, NotFoundError, ValidationError
 from app.core.logging import get_logger
-from app.core.redis import STREAM_TASKS, cache
+from app.core.redis import (
+    STREAM_TASKS, cache, clear_task_instructions, is_task_alive, is_task_cancelled,
+    release_task_lease, task_cancel_key, task_lock_key, touch_task_heartbeat,
+)
 from app.core.storage import get_report_storage
 from app.core.text_clean import sanitize_model_text
 from app.gateway.repository import GatewayRepository
 from app.gateway.service import GatewayService
-from app.models import Agent, AgentResource, AgentStep, AgentTask, ModelCatalog
+from app.models import Agent, AgentResource, AgentStep, AgentTask, McpServer, ModelCatalog, Skill
 from app.models_config.repository import ModelsRepository
 from app.shared.deps import Principal
 
 logger = get_logger("aipostway.agents")
+
+# 任务执行租约：心跳周期刷新，进程崩溃后最多 TASK_HEARTBEAT_TTL 秒即可被判为失联并收束
+TASK_HEARTBEAT_TTL = 30
+TASK_HEARTBEAT_INTERVAL = 8
+TASK_LOCK_TTL = 60
+TASK_QUEUE_STALE_SECONDS = 600
+
+PROCESS_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
+
+MSG_TASK_INTERRUPTED = "服务重启或执行进程异常中断，任务已终止，请点击重试"
+MSG_TASK_CANCELLED = "任务已手动暂停"
+MSG_QUEUE_TIMEOUT = "任务排队超时未被执行，请重新发起"
 
 
 class AgentsService:
@@ -135,6 +157,9 @@ class AgentsService:
         principal: Principal,
         session_id: str | None = None,
         retry_of_task_id: str | None = None,
+        mcp_server_ids: list[str] | None = None,
+        attachments: list[str] | None = None,
+        skill_ids: list[str] | None = None,
     ) -> AgentTask:
         self._check(principal, "agent:run")
         agent = await self.repo.get_agent(agent_id)
@@ -150,6 +175,9 @@ class AgentsService:
                 raise ValidationError("重试的原任务不存在或不属于当前会话")
             if original.status != "failed":
                 raise ValidationError("仅支持从失败的任务进行重试")
+        mcp_servers = await self._resolve_mcp_servers(mcp_server_ids or [], principal)
+        attachment_meta = resolve_attachments(attachments or [], principal)
+        skills = await self._resolve_skills(skill_ids or [], principal)
         task = AgentTask(
             org_id=principal.org_id,
             agent_id=agent_id,
@@ -158,6 +186,16 @@ class AgentsService:
             created_by=principal.user_id,
             session_id=session.id,
             retry_of_task_id=retry_of_task_id,
+            options_json={
+                "mcp_server_ids": [s.id for s in mcp_servers],
+                "mcp_servers": [s.name for s in mcp_servers],
+                "attachment_ids": [a["id"] for a in attachment_meta],
+                "attachments": attachment_meta,
+                "skill_ids": [s.id for s in skills],
+                "skills": [
+                    {"id": s.id, "name": s.name, "version": s.version} for s in skills
+                ],
+            },
         )
         await self.repo.save(task)
         payload = {"task_id": task.id, "org_id": principal.org_id}
@@ -165,6 +203,47 @@ class AgentsService:
         if get_settings().redis_memory:
             asyncio.create_task(execute_agent_task(task.id, principal))
         return task
+
+    async def _resolve_mcp_servers(self, mcp_server_ids: list[str], principal: Principal) -> list[McpServer]:
+        """校验本轮输入框选中的 MCP Server 属于当前组织，去重并保持选择顺序。"""
+        ids = list(dict.fromkeys(str(x).strip() for x in mcp_server_ids if str(x).strip()))
+        if not ids:
+            return []
+        if len(ids) > 8:
+            raise ValidationError("单次任务最多引用 8 个 MCP Server")
+        rows = (
+            await self.repo.db.execute(select(McpServer).where(McpServer.id.in_(ids)))
+        ).scalars().all()
+        allowed = [
+            s for s in rows
+            if not getattr(s, "is_deleted", False)
+            and (principal.is_super_admin or s.org_id == principal.org_id)
+        ]
+        if len(allowed) != len(ids):
+            raise ValidationError("所选 MCP Server 不存在或无权使用，请刷新后重试")
+        order = {sid: idx for idx, sid in enumerate(ids)}
+        return sorted(allowed, key=lambda s: order.get(s.id, len(order)))
+
+    async def _resolve_skills(self, skill_ids: list[str], principal: Principal) -> list[Skill]:
+        """校验本轮输入框选中的 Skill 属于当前组织且已启用，去重并保持选择顺序。"""
+        ids = list(dict.fromkeys(str(x).strip() for x in skill_ids if str(x).strip()))
+        if not ids:
+            return []
+        if len(ids) > 6:
+            raise ValidationError("单次任务最多引用 6 个 Skill")
+        rows = (
+            await self.repo.db.execute(select(Skill).where(Skill.id.in_(ids)))
+        ).scalars().all()
+        allowed = [
+            s for s in rows
+            if not getattr(s, "is_deleted", False)
+            and s.status == "enabled"
+            and (principal.is_super_admin or s.org_id == principal.org_id)
+        ]
+        if len(allowed) != len(ids):
+            raise ValidationError("所选 Skill 不存在、未启用或无权使用，请刷新后重试")
+        order = {sid: idx for idx, sid in enumerate(ids)}
+        return sorted(allowed, key=lambda s: order.get(s.id, len(order)))
 
     async def create_session(self, agent_id: str, principal: Principal, title: str = "新建会话"):
         self._check(principal, "agent:run")
@@ -197,21 +276,149 @@ class AgentsService:
         await self.repo.db.commit()
 
 
+async def _heartbeat_loop(task_id: str, owner: str) -> None:
+    """执行中定期续约，进程存活心跳即存在；进程崩溃后心跳自动过期。"""
+    while True:
+        await asyncio.sleep(TASK_HEARTBEAT_INTERVAL)
+        try:
+            await touch_task_heartbeat(task_id, owner, ttl=TASK_HEARTBEAT_TTL)
+        except Exception:
+            logger.warning("task_heartbeat_failed", extra={"event": "heartbeat_error", "task_id": task_id})
+
+
+async def _close_task(
+    task_id: str,
+    status: str,
+    message: str,
+    *,
+    latency_ms: int | None = None,
+    clear_steps: bool = True,
+) -> bool:
+    """条件收束任务状态（仅当仍处于 queued/running 时生效），并标记未完成步骤、清理租约键。"""
+    async with SessionLocal() as db:
+        values: dict = {"status": status, "error_message": message, "updated_at": datetime.now(timezone.utc)}
+        if latency_ms is not None:
+            values["latency_ms"] = latency_ms
+        res = await db.execute(
+            update(AgentTask)
+            .where(AgentTask.id == task_id, AgentTask.status.in_(("queued", "running")))
+            .values(**values)
+        )
+        if not res.rowcount:
+            await db.rollback()
+            return False
+        if clear_steps:
+            await db.execute(
+                update(AgentStep)
+                .where(AgentStep.task_id == task_id, AgentStep.status == "running")
+                .values(status="error", updated_at=datetime.now(timezone.utc))
+            )
+        await db.commit()
+    await clear_task_instructions(task_id)
+    return True
+
+
+async def finalize_cancelled_task(task_id: str, *, clear_cancel: bool = True) -> bool:
+    """将任务落库为手动暂停：无论执行进程是否存活，暂停指令都立即生效。
+
+    clear_cancel=False 用于执行进程仍存活时，保留取消标记供 worker 在下一个步骤边界安全收束。
+    """
+    async with SessionLocal() as db:
+        task = await db.get(AgentTask, task_id)
+        if not task:
+            return False
+        latency = int(max(0.0, (datetime.now(timezone.utc) - task.created_at).total_seconds()) * 1000)
+    ok = await _close_task(task_id, "failed", MSG_TASK_CANCELLED, latency_ms=latency)
+    if clear_cancel:
+        await cache.delete(task_cancel_key(task_id))
+    if ok:
+        logger.info("agent_task_cancelled", extra={"event": "task_cancelled", "task_id": task_id})
+    return ok
+
+
+async def recover_stale_tasks() -> int:
+    """巡检并收束孤儿任务：运行中但心跳失联，或排队超时未执行。"""
+    try:
+        async with SessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(AgentTask.id, AgentTask.status, AgentTask.created_at).where(
+                        AgentTask.status.in_(("queued", "running"))
+                    )
+                )
+            ).all()
+        now = datetime.now(timezone.utc)
+        recovered = 0
+        for task_id, status, created_at in rows:
+            if await is_task_alive(task_id):
+                continue
+            if status == "running":
+                if await _close_task(task_id, "failed", MSG_TASK_INTERRUPTED):
+                    recovered += 1
+                    logger.warning("agent_task_interrupted", extra={"event": "task_recovered", "task_id": task_id})
+                continue
+            age = (now - created_at).total_seconds() if created_at else 0
+            if age > TASK_QUEUE_STALE_SECONDS:
+                if await _close_task(task_id, "failed", MSG_QUEUE_TIMEOUT):
+                    recovered += 1
+                    logger.warning("agent_task_queue_timeout", extra={"event": "task_recovered", "task_id": task_id})
+        return recovered
+    except Exception:
+        logger.exception("task_recovery_failed", extra={"event": "task_recovery_error"})
+        return 0
+
+
+async def recover_task_if_stale(task_id: str) -> bool:
+    """单个任务失联检查（SSE 轮询中使用，收束后前端可立即收到结束事件）。"""
+    if not task_id or await is_task_alive(task_id):
+        return False
+    async with SessionLocal() as db:
+        task = await db.get(AgentTask, task_id)
+        if not task or task.status not in ("running", "queued"):
+            return False
+        if task.status == "queued":
+            age = (datetime.now(timezone.utc) - task.created_at).total_seconds()
+            if age <= TASK_QUEUE_STALE_SECONDS:
+                return False
+            message = MSG_QUEUE_TIMEOUT
+        else:
+            message = MSG_TASK_INTERRUPTED
+        latency = int(max(0.0, (datetime.now(timezone.utc) - task.created_at).total_seconds()) * 1000)
+    ok = await _close_task(task_id, "failed", message, latency_ms=latency)
+    if ok:
+        await cache.delete(task_cancel_key(task_id))
+        logger.warning("agent_task_interrupted_inline", extra={"event": "task_recovered", "task_id": task_id})
+    return ok
+
+
 async def execute_agent_task(task_id: str, principal: Principal | None = None) -> None:
     """幂等执行 Agent 任务：独立会话、逐步落盘、报告归档、失败记审计。"""
-    lock = await cache.setnx(f"aipostway:task_lock:{task_id}", "1", ttl=3600)
+    owner = f"{PROCESS_ID}:{uuid.uuid4().hex[:8]}"
+    lock = await cache.setnx(task_lock_key(task_id), owner, ttl=TASK_LOCK_TTL)
     if not lock:
         return
     started = time.perf_counter()
+    heartbeat_task: asyncio.Task | None = None
     async with SessionLocal() as db:
         repo = AgentsRepository(db)
         task = await repo.get_task(task_id)
         if not task:
+            await release_task_lease(task_id, owner)
             return
         if task.status in ("succeeded", "failed", "running"):
+            await release_task_lease(task_id, owner)
+            return
+        if await is_task_cancelled(task_id):
+            task.status = "failed"
+            task.error_message = MSG_TASK_CANCELLED
+            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            await db.commit()
+            await release_task_lease(task_id, owner)
+            await cache.delete(task_cancel_key(task_id))
             return
         agent = await repo.get_agent(task.agent_id)
         if not agent:
+            await release_task_lease(task_id, owner)
             return
         resources = await repo.get_resources(agent.id)
         gateway = GatewayService(GatewayRepository(db), ModelsRepository(db))
@@ -224,8 +431,25 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             permissions={"gateway:call", "agent:run"},
             is_super_admin=True,
         )
-        task.status = "running"
+        await touch_task_heartbeat(task_id, owner, ttl=TASK_HEARTBEAT_TTL)
+        heartbeat_task = asyncio.create_task(_heartbeat_loop(task_id, owner))
+        res = await db.execute(
+            update(AgentTask)
+            .where(AgentTask.id == task_id, AgentTask.status == "queued")
+            .values(status="running", updated_at=datetime.now(timezone.utc))
+        )
+        if not res.rowcount:
+            # 已被暂停/收束，放弃执行，避免状态被重新激活
+            await db.rollback()
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+            heartbeat_task = None
+            await release_task_lease(task_id, owner)
+            await cache.delete(task_cancel_key(task_id))
+            return
         await db.commit()
+        await db.refresh(task)
 
         async def on_step(
             step_no: int, phase: str, thought: str, action: str, observation: str,
@@ -274,16 +498,55 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             return step.id
 
         try:
-            tool_schemas, tool_executors = await build_tool_registry(db, agent, resources, task.id)
+            options = dict(task.options_json or {})
+            mcp_ids = [str(x) for x in (options.get("mcp_server_ids") or [])]
+            tool_schemas, tool_executors = await build_tool_registry(
+                db, agent, resources, task.id, mcp_server_ids=mcp_ids
+            )
+            effective_mcp_tools = sorted(n for n in tool_executors if n.startswith("mcp__"))
+            if mcp_ids:
+                options["mcp_tools"] = effective_mcp_tools
+                task.options_json = options
+                await db.commit()
             resource_dicts = [
                 {"resource_type": r.resource_type, "name": r.name, "uri": r.uri, "meta_json": r.meta_json or {}}
                 for r in resources
             ]
+            # 输入框附件：解析后的资料仅拼入本次提问，不写入会话历史与任务原始输入
+            attachment_ids = [str(a.get("id") if isinstance(a, dict) else a) for a in (options.get("attachment_ids") or [])]
+            attachment_context = build_attachments_context(task.org_id, attachment_ids)
+            current_input = task.input_text
+            if attachment_context:
+                current_input = f"{task.input_text}\n\n{attachment_context}"
+            # 输入框临时引用的 Skill：规范拼入本轮系统提示
+            skill_ids = [str(x) for x in (options.get("skill_ids") or []) if str(x)]
+            selected_skills: list[Skill] = []
+            if skill_ids:
+                skill_rows = (
+                    await db.execute(select(Skill).where(Skill.id.in_(skill_ids)))
+                ).scalars().all()
+                allowed_skills = [
+                    s for s in skill_rows
+                    if not getattr(s, "is_deleted", False)
+                    and s.status == "enabled"
+                    and (eff_principal.is_super_admin or s.org_id == eff_principal.org_id)
+                ]
+                order = {sid: idx for idx, sid in enumerate(skill_ids)}
+                selected_skills = sorted(allowed_skills, key=lambda s: order.get(s.id, len(order)))
+            skill_context = format_skill_context(selected_skills)
+            base_prompt = agent.system_prompt or ""
+            if skill_context:
+                base_prompt = f"{base_prompt}\n\n{skill_context}".strip()
             system_prompt = _system_instruction({
-                "system_prompt": agent.system_prompt,
+                "system_prompt": base_prompt,
                 "tool_schemas": tool_schemas,
                 "resources": resource_dicts,
             })
+            # Agent 知识库：报告模板全量作为写作规范，业务知识按用户问题语义相似度检索注入
+            from app.agents.knowledge_index import build_knowledge_context
+            knowledge_context = await build_knowledge_context(db, agent.id, task.input_text)
+            if knowledge_context:
+                system_prompt = f"{system_prompt}\n\n{knowledge_context}"
             session = await repo.get_session(task.session_id) if task.session_id else None
             if not session:
                 from app.models import AgentSession
@@ -303,13 +566,14 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
                 task.session_id = session.id
                 await db.commit()
             context_messages = await build_context_messages(
-                db, session, task, gateway, eff_principal, agent.model_name, system_prompt
+                db, session, task, gateway, eff_principal, agent.model_name, system_prompt,
+                current_input=current_input,
             )
             catalog_model = await gateway.models_service.repo.get_model_by_name(agent.model_name)
             state = {
-                "input_text": task.input_text,
+                "input_text": current_input,
                 "task_id": task.id,
-                "system_prompt": agent.system_prompt,
+                "system_prompt": base_prompt,
                 "model_name": agent.model_name,
                 "max_output_tokens": catalog_model.max_output_tokens if catalog_model else None,
                 "tool_refs": agent.tool_refs or [],
@@ -348,16 +612,34 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             )
             doc_path.write_text(doc_text, encoding="utf-8")
             minio_path = await get_report_storage().put_report(task.id, doc_text)
-            task.status = "succeeded"
-            task.output_text = report
-            task.output_doc_path = minio_path or str(doc_path)
-            task.tokens = int(result["tokens"])
-            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            done = await db.execute(
+                update(AgentTask)
+                .where(AgentTask.id == task.id, AgentTask.status == "running")
+                .values(
+                    status="succeeded",
+                    output_text=report,
+                    output_doc_path=minio_path or str(doc_path),
+                    tokens=int(result["tokens"]),
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    updated_at=datetime.now(timezone.utc),
+                )
+            )
+            if not done.rowcount:
+                # 执行期间已被暂停收束：不覆盖暂停结果
+                await db.rollback()
+                logger.info("agent_task_result_discarded", extra={"event": "task_cancelled", "task_id": task.id})
+                return
             await db.commit()
             await auto_title_session(
                 db, session, task.input_text, report, gateway, eff_principal, agent.model_name
             )
             logger.info("agent_task_succeeded", extra={"event": "task_done", "task_id": task.id})
+        except TaskCancelledError:
+            task.status = "failed"
+            task.error_message = MSG_TASK_CANCELLED
+            task.latency_ms = int((time.perf_counter() - started) * 1000)
+            await db.commit()
+            logger.info("agent_task_cancelled", extra={"event": "task_cancelled", "task_id": task.id})
         except GraphRecursionError as exc:
             task.status = "failed"
             task.error_message = "任务推理轮次超出图递归上限，请调大 Agent「最大执行步骤数」或简化问题后重试"
@@ -370,3 +652,11 @@ async def execute_agent_task(task_id: str, principal: Principal | None = None) -
             task.latency_ms = int((time.perf_counter() - started) * 1000)
             await db.commit()
             logger.exception("agent_task_failed", extra={"event": "task_failed", "task_id": task.id})
+        finally:
+            if heartbeat_task:
+                heartbeat_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await heartbeat_task
+            await release_task_lease(task_id, owner)
+            await cache.delete(task_cancel_key(task_id))
+            await clear_task_instructions(task_id)

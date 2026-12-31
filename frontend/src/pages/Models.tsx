@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Plus, RefreshCw, Search, Send, Trash2, Zap } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeft, ChevronRight, Loader2, Plus, RefreshCw, Search, Send, Trash2, Zap } from 'lucide-react';
 import { ApiError, del, get, getAccessToken, patch, post } from '../api/client';
 import type { CallLog, ChatCompletion, ModelCatalogItem, Provider } from '../api/types';
 import { Badge, Card, Modal, StateView, formatMoney, formatNumber, formatTime, useToast } from '../components/ui';
@@ -31,16 +31,23 @@ export function ModelsPage() {
   const [modelPage, setModelPage] = useState(1);
   const [modelPageSize, setModelPageSize] = useState(10);
   const [detecting, setDetecting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ['providers'] });
-  const action = useMutation({
-    mutationFn: async (fn: () => Promise<unknown>) => fn(),
-    onSuccess: (res) => {
+  async function runBusy(key: string, fn: () => Promise<unknown>) {
+    if (busyKey) return;
+    setBusyKey(key);
+    try {
+      const res = await fn();
       invalidate();
       if (res && typeof res === 'object' && 'message' in res) toast(String(res.message), 'success');
-    },
-    onError: (e: Error) => toast(e.message, 'error'),
-  });
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   const list = providers.data || [];
   const active = list.find((p) => p.id === selected) || list[0];
@@ -79,6 +86,8 @@ export function ModelsPage() {
   }
 
   async function submitModal() {
+    if (submitting) return;
+    setSubmitting(true);
     try {
       if (modal === 'provider') {
         await post('/api/v1/providers', {
@@ -124,6 +133,8 @@ export function ModelsPage() {
       invalidate();
     } catch (e) {
       toast((e as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -169,8 +180,10 @@ export function ModelsPage() {
         </div>
         {tab === 'config' && (
           <div className="head-actions">
-            <button className="btn" onClick={() => action.mutate(() => Promise.all(list.map((p) => post(`/api/v1/providers/${p.id}/sync-models`))))}>
-              <RefreshCw /> 同步全部模型
+            <button className="btn" disabled={Boolean(busyKey)}
+              onClick={() => void runBusy('sync-all', () => Promise.all(list.map((p) => post(`/api/v1/providers/${p.id}/sync-models`))))}>
+              {busyKey === 'sync-all' ? <Loader2 className="spin" /> : <RefreshCw />}
+              {busyKey === 'sync-all' ? '同步中…' : '同步全部模型'}
             </button>
             <button className="btn primary" onClick={() => openModal('provider')}><Plus /> 新增厂商</button>
           </div>
@@ -189,7 +202,7 @@ export function ModelsPage() {
             {list.map((p) => (
               <div
                 key={p.id}
-                className="card"
+                className={`card pick-card ${active?.id === p.id ? 'is-active' : ''}`}
                 onClick={() => setSelected(p.id)}
                 style={{ cursor: 'pointer', borderColor: active?.id === p.id ? 'var(--brand)' : undefined, boxShadow: active?.id === p.id ? '0 0 0 3px rgba(38,99,235,0.1)' : undefined }}
               >
@@ -213,11 +226,15 @@ export function ModelsPage() {
               sub="密钥加密落库，仅掩码展示；支持权重、禁用/启用与探活"
               actions={
                 <div className="inline-controls">
-                  <button className="btn sm" onClick={() => action.mutate(() => post(`/api/v1/providers/${active.id}/sync-models`))}>
-                    <RefreshCw /> 同步模型
+                  <button className="btn sm" disabled={Boolean(busyKey)}
+                    onClick={() => void runBusy(`sync:${active.id}`, () => post(`/api/v1/providers/${active.id}/sync-models`))}>
+                    {busyKey === `sync:${active.id}` ? <Loader2 className="spin" /> : <RefreshCw />}
+                    {busyKey === `sync:${active.id}` ? '同步中…' : '同步模型'}
                   </button>
-                  <button className="btn sm" onClick={() => action.mutate(() => post(`/api/v1/providers/${active.id}/test`))}>
-                    <Zap /> 探活测试
+                  <button className="btn sm" disabled={Boolean(busyKey)}
+                    onClick={() => void runBusy(`test:${active.id}`, () => post(`/api/v1/providers/${active.id}/test`))}>
+                    {busyKey === `test:${active.id}` ? <Loader2 className="spin" /> : <Zap />}
+                    {busyKey === `test:${active.id}` ? '测试中…' : '探活测试'}
                   </button>
                   <button className="btn sm primary" onClick={() => openModal('key')}><Plus /> 添加 Key</button>
                 </div>
@@ -236,10 +253,14 @@ export function ModelsPage() {
                         <td>{formatTime(k.last_used_at)}</td>
                         <td>
                           <div className="inline-controls">
-                            <button className="btn sm" onClick={() => action.mutate(() => post(`/api/v1/providers/keys/${k.id}/status?status=${k.status === 'active' ? 'disabled' : 'active'}`))}>
-                              {k.status === 'active' ? '禁用' : '启用'}
+                            <button className="btn sm" disabled={Boolean(busyKey)}
+                              onClick={() => void runBusy(`key-status:${k.id}`, () => post(`/api/v1/providers/keys/${k.id}/status?status=${k.status === 'active' ? 'disabled' : 'active'}`))}>
+                              {busyKey === `key-status:${k.id}` ? '处理中…' : (k.status === 'active' ? '禁用' : '启用')}
                             </button>
-                            <button className="btn sm danger" onClick={() => action.mutate(() => del(`/api/v1/providers/keys/${k.id}`))}>删除</button>
+                            <button className="btn sm danger" disabled={Boolean(busyKey)}
+                              onClick={() => void runBusy(`key-del:${k.id}`, () => del(`/api/v1/providers/keys/${k.id}`))}>
+                              {busyKey === `key-del:${k.id}` ? '删除中…' : '删除'}
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -323,9 +344,10 @@ export function ModelsPage() {
           }
           onClose={() => setModal(null)}
           footer={<>
-            <button className="btn" onClick={() => setModal(null)}>取消</button>
-            <button className={`btn ${modal === 'delete-model' ? 'danger' : 'primary'}`} onClick={submitModal}>
-              {modal === 'delete-model' ? '确认删除' : '保存'}
+            <button className="btn" disabled={submitting} onClick={() => setModal(null)}>取消</button>
+            <button className={`btn ${modal === 'delete-model' ? 'danger' : 'primary'}`} disabled={submitting} onClick={submitModal}>
+              {submitting ? <Loader2 className="spin" /> : null}
+              {submitting ? '保存中…' : (modal === 'delete-model' ? '确认删除' : '保存')}
             </button>
           </>}
         >
@@ -381,7 +403,9 @@ export function ModelsPage() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
                 <span>依据上游元数据 / 内置规格设置，获取不到时使用默认值</span>
-                <button className="btn sm" type="button" onClick={detectSpec} disabled={detecting}><Search /> {detecting ? '探测中…' : '自动探测'}</button>
+                <button className="btn sm" type="button" onClick={detectSpec} disabled={detecting}>
+                  {detecting ? <Loader2 className="spin" /> : <Search />} {detecting ? '探测中…' : '自动探测'}
+                </button>
               </div>
               <div className="form-row">
                 <div className="form-field"><label>输入单价 /1K (¥)</label><input className="input" type="number" step="0.0001" value={form.input_price_per_1k || '0'} onChange={(e) => setForm({ ...form, input_price_per_1k: e.target.value })} /></div>
@@ -525,7 +549,9 @@ function GatewayDebugPanel() {
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-secondary)' }}>
             <input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> 流式输出 (SSE)
           </label>
-          <button className="btn primary" onClick={send} disabled={loading || !models.length}><Send /> {loading ? '请求中…' : '发送请求'}</button>
+          <button className="btn primary" onClick={send} disabled={loading || !models.length}>
+            {loading ? <Loader2 className="spin" /> : <Send />} {loading ? '请求中…' : '发送请求'}
+          </button>
         </div>
       </Card>
 

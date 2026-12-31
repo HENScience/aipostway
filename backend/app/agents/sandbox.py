@@ -49,13 +49,18 @@ _LL_READ_EXEC = 0x1 | 0x4 | 0x8  # READ_FILE | EXECUTE | READ_DIR
 _LL_RULE_PATH_BENEATH = 1
 _LL_CREATE_VERSION = 1
 
-# 只读系统运行时路径（Python 解释器与标准库所需）
+# 只读系统运行时路径（Python 解释器、标准库与常见第三方库探测所需）
 _READONLY_PATHS = (
     "/usr", "/lib", "/lib64", "/bin", "/sbin",
     "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
     "/etc/localtime", "/etc/ssl/certs", "/etc/python3.12", "/etc/nsswitch.conf",
+    "/etc/debian_version", "/etc/os-release", "/etc/hosts", "/etc/resolv.conf",
+    "/etc/passwd", "/etc/group",
     "/app/.venv", "/app/storage",
 )
+
+# 沙箱内使用的 Python 环境：优先项目虚拟环境，保证业务依赖与预装第三方库可见
+_SANDBOX_PATH = "/app/.venv/bin:/usr/local/bin:/usr/bin:/bin"
 
 _BLOCKED_PATTERNS = (
     r"(?:^|[;&|]\s*)(?:sudo|su|doas|chroot|mount|umount|mkfs|mkswap|fdisk|parted|shutdown|reboot|halt|systemctl|service)\b",
@@ -142,8 +147,9 @@ def _apply_landlock_and_drop(workdir: Path, sandbox_root: Path) -> None:
             return
         fd = os.open(str(path), os.O_RDONLY | os.O_CLOEXEC)
         try:
-            # Landlock 对单个文件 fd 仅允许 READ_FILE，目录才允许 EXECUTE/READ_DIR
-            rule_access = access if path.is_dir() else (0x1 if access & 0x1 else 0x2)
+            # Landlock 单文件只允许文件级权限：READ_FILE=0x4 / WRITE_FILE=0x2；
+            # EXECUTE=0x1 / READ_DIR=0x8 仅适用于目录
+            rule_access = access if path.is_dir() else (access & (0x4 | 0x2))
             rule = _PathBeneathAttr(rule_access, fd)
             rc = lib.syscall(_NR_ADD_RULE, ctypes.c_int(ruleset_fd), ctypes.c_uint(_LL_RULE_PATH_BENEATH),
                              ctypes.byref(rule), ctypes.c_uint(0))
@@ -296,7 +302,7 @@ class SandboxExecutor:
         cmd_list = self._build_argv(command, workdir, sandbox_root)
         use_bwrap = bool(cmd_list and Path(cmd_list[0]).name == "bwrap")
         env = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": _SANDBOX_PATH,
             "HOME": str(workdir),
             "TMPDIR": str(workdir),
             "LANG": "C.UTF-8",
@@ -362,7 +368,7 @@ class SandboxExecutor:
                 "--tmpfs", "/tmp",
                 "--chdir", str(workdir),
                 "--clearenv",
-                "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+                "--setenv", "PATH", _SANDBOX_PATH,
                 "--setenv", "HOME", str(workdir),
                 "--setenv", "TMPDIR", str(workdir),
                 "--setenv", "PYTHONDONTWRITEBYTECODE", "1",

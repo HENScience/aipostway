@@ -44,10 +44,31 @@ class UserOut(BaseModel):
     role_code: str
 
 
+class OrgUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    code: str | None = Field(default=None, min_length=1, max_length=64)
+    status: Literal["active", "disabled"] | None = None
+    token_quota_daily: int | None = Field(default=None, ge=1000)
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=128)
+    email: EmailStr | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+    status: Literal["active", "disabled"] | None = None
+    org_id: str | None = None
+    role_code: str | None = None
+
+
 class RoleCreate(BaseModel):
     code: str = Field(min_length=2, max_length=64)
     name: str = Field(min_length=1, max_length=128)
     permissions: list[str] = Field(default_factory=list)
+
+
+class RoleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    permissions: list[str] | None = None
 
 
 class RoleOut(BaseModel):
@@ -64,6 +85,14 @@ class GrantCreate(BaseModel):
     principal_type: Literal["org", "role", "user"]
     principal_id: str
     level: Literal["use", "edit", "admin"] = "use"
+
+
+class GrantUpdate(BaseModel):
+    resource_type: str | None = None
+    resource_id: str | None = None
+    principal_type: Literal["org", "role", "user"] | None = None
+    principal_id: str | None = None
+    level: Literal["use", "edit", "admin"] | None = None
 
 
 class GrantOut(GrantCreate):

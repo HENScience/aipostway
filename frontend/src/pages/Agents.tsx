@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Cpu, Plus, Save, Settings2, Sparkles, Wrench } from 'lucide-react';
+import { Bot, Cpu, Plus, Save, Settings, Sparkles, Wrench } from 'lucide-react';
 import { get, post } from '../api/client';
 import type { Agent, AgentTask, Provider } from '../api/types';
 import { Badge, Modal, StateView, formatNumber, useToast } from '../components/ui';
@@ -88,7 +88,7 @@ export function AgentsPage() {
                 <Badge status={a.status} />
                 <Link className="agent-card-settings" to={`/agents/${a.id}/settings`}
                   onClick={(e) => e.stopPropagation()} title="Agent 设置" aria-label="Agent 设置">
-                  <Settings2 size={15} />
+                  <Settings size={15} />
                 </Link>
               </div>
               <div className="agent-card-desc">{a.description || '暂无描述'}</div>

@@ -31,11 +31,15 @@ from app.audit.service import report_file_url_by_name
 from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.core.security import create_report_link_token
-from app.models import AgentKnowledge, KbChunk, McpServer, Skill
+from app.models import AgentDataSource, AgentKnowledge, KbChunk, McpServer, Skill
 
 logger = get_logger("aipostway.agents.tools")
 
 MAX_TEXT_CHARS = 12000
+# 查数类工具需要把完整结果（语义 SQL / 实际执行 SQL / 结果表格）透传给前端展示，
+# 单独放宽观测文本上限，并在超长时按行裁剪保持 JSON 合法，确保前端能渲染表格。
+SQL_RESULT_TOOLS = {"generate_semantic_sql", "query_dataset_sql", "query_data_table"}
+MAX_SQL_RESULT_CHARS = 200_000
 MAX_HTTP_BYTES = 200_000
 MAX_FILE_BYTES = 200_000
 BUILTIN_TOOL_NAMES = (
@@ -467,11 +471,12 @@ async def tool_search_knowledge(db: AsyncSession, query: str, limit: int = 5, ag
 
 
 async def tool_search_agent_knowledge(db: AsyncSession, agent_id: str, query: str, limit: int = 5) -> str:
-    """检索当前 Agent 专属知识（PDF/MD 报告模板与手动输入内容）。"""
+    """按语义相似度检索当前 Agent 专属知识（报告模板与业务知识）。"""
+    from app.agents.knowledge_index import rank_chunks
+
     q = str(query or "").strip()
     if not q:
         raise ValueError("检索关键词不能为空")
-    terms = [t for t in re.split(r"\s+|[,，、]+", q) if t][:8]
     rows = (
         await db.execute(
             select(AgentKnowledge).where(
@@ -479,19 +484,26 @@ async def tool_search_agent_knowledge(db: AsyncSession, agent_id: str, query: st
             ).limit(200)
         )
     ).scalars().all()
-    hits = []
-    for item in rows:
-        haystack = f"{item.title} {item.content or ''}".lower()
-        score = sum(2 if t.lower() in item.title.lower() else 0 for t in terms)
-        score += sum(1 for t in terms if t.lower() in haystack)
-        if score:
-            hits.append((score, item))
-    hits.sort(key=lambda x: -x[0])
+    items = [
+        {
+            "id": k.id,
+            "title": k.title,
+            "content": k.content or "",
+            "source_type": k.source_type,
+            "knowledge_type": getattr(k, "knowledge_type", "business") or "business",
+        }
+        for k in rows
+    ]
+    hits = rank_chunks(
+        items, q, top_k=max(1, min(10, int(limit))),
+        min_score=0.03, max_chars=8000,
+    )
     if not hits:
         return f"当前 Agent 的专属知识中未检索到与「{q}」相关的内容（知识条目数：{len(rows)}）。"
+    type_labels = {"template": "报告模板", "business": "业务知识"}
     return "\n\n".join(
-        f"[命中 {score} | {k.title} | {k.source_type}] {k.content[:1200]}"
-        for score, k in hits[:max(1, min(10, int(limit)))]
+        f"[相似度 {h['score']:.2f} | {type_labels.get(h['knowledge_type'], '业务知识')} | {h['title']}] {h['content'][:1500]}"
+        for h in hits
     )
 
 
@@ -507,6 +519,18 @@ async def tool_get_skill_spec(db: AsyncSession, name: str) -> str:
     )
 
 
+def _assert_mcp_endpoint(url: str) -> str:
+    """管理员显式登记的 MCP Server 允许部署在内网/本机；仍拒绝云元数据与非法协议。"""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("MCP Server 仅允许 http/https 协议")
+    host = parsed.hostname.lower()
+    if host in ("metadata.google.internal", "169.254.169.254", "metadata", "instance-data") \
+            or host.endswith(".metadata.google.internal"):
+        raise ValueError("禁止访问云元数据地址")
+    return url
+
+
 def _extract_mcp_text(data: dict) -> str:
     result = data.get("result", data)
     if isinstance(result, dict) and "content" in result:
@@ -518,17 +542,73 @@ def _extract_mcp_text(data: dict) -> str:
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
+_MCP_TOOL_CACHE: dict[str, tuple[float, list[dict]]] = {}
+MCP_TOOL_CACHE_TTL_SECONDS = 60.0
+
+
+def _parse_mcp_body(body: str) -> dict:
+    """兼容普通 JSON 与 SSE（text/event-stream）两种 MCP 响应体。"""
+    if "data: " in body:
+        for line in body.splitlines():
+            if line.startswith("data: "):
+                try:
+                    return json.loads(line[6:])
+                except json.JSONDecodeError:
+                    continue
+    return json.loads(body)
+
+
+async def fetch_mcp_tools(server: McpServer, *, force: bool = False) -> list[dict]:
+    """实时解析 MCP Server 的工具清单。
+
+    MCP 是第三方服务，函数名/参数可能随时变更；执行任务时按短 TTL 实时 tools/list，
+    拉取失败才回退到台账里最后一次成功的 tools_json，避免在 Agent 配置中固化旧函数名。
+    """
+    now = time.time()
+    cached = _MCP_TOOL_CACHE.get(server.id)
+    if not force and cached and now - cached[0] < MCP_TOOL_CACHE_TTL_SECONDS:
+        return cached[1]
+    stored = [t for t in (server.tools_json or []) if isinstance(t, dict)]
+    if not str(server.endpoint or "").startswith("http"):
+        return stored
+    try:
+        _assert_mcp_endpoint(server.endpoint)
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                server.endpoint,
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+            )
+        if resp.status_code < 400:
+            data = _parse_mcp_body(resp.text)
+            tools = data.get("result", {}).get("tools", [])
+            if isinstance(tools, list):
+                tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
+                _MCP_TOOL_CACHE[server.id] = (now, tools)
+                if tools != stored:
+                    server.tools_json = tools
+                return tools
+    except Exception as exc:
+        logger.warning(
+            "mcp_tools_refresh_failed",
+            extra={"event": "mcp_error", "server": server.name, "error": str(exc)},
+        )
+    return stored
+
+
 async def tool_mcp_call(
     db: AsyncSession, server: str, tool: str, arguments: dict[str, Any] | None = None
 ) -> str:
     rows = (await db.execute(select(McpServer))).scalars().all()
     key = str(server or "").lower()
-    matched = next((s for s in rows if s.name.lower() == key or s.id == server), None)
+    matched = next((s for s in rows if s.id == server), None) or next(
+        (s for s in rows if s.name.lower() == key), None
+    )
     if not matched:
         raise ValueError(f"未找到 MCP Server「{server}」。已注册：{[s.name for s in rows]}")
     if not matched.endpoint.startswith("http"):
         raise ValueError(f"MCP Server「{matched.name}」未配置 HTTP 端点")
-    _assert_public_url(matched.endpoint)
+    _assert_mcp_endpoint(matched.endpoint)
     payload = {
         "jsonrpc": "2.0",
         "id": int(time.time() * 1000),
@@ -543,15 +623,7 @@ async def tool_mcp_call(
         )
     if resp.status_code >= 400:
         raise ValueError(f"MCP 调用失败（HTTP {resp.status_code}）：{resp.text[:500]}")
-    body = resp.text
-    if "data: " in body:
-        for line in body.splitlines():
-            if line.startswith("data: "):
-                try:
-                    return _extract_mcp_text(json.loads(line[6:]))
-                except json.JSONDecodeError:
-                    continue
-    return _extract_mcp_text(json.loads(body))
+    return _extract_mcp_text(_parse_mcp_body(resp.text))
 
 
 # --------------------------------------------------------------------------- #
@@ -604,6 +676,55 @@ def builtin_tool_schemas() -> list[dict]:
             ["path"],
         ),
         _schema(
+            "get_table_models",
+            "查看当前 Agent 已加载的数据表目录、数据描述与字段中文词典（字段名 ↔ 中文名、数据类型、业务说明、行数与样例）。先依据数据描述判断该表是否与服务问题相关，涉及数据表统计分析前优先调用本工具确认字段含义。",
+            {},
+        ),
+        _schema(
+            "query_data_table",
+            "对已加载的数据表模型（外部数据库表或本地数据文件）执行受控只读查询，按字段白名单与参数化条件返回真实数据行，单次最多 500 行；禁止任何写入或任意 SQL。",
+            {
+                "resource_id": {"type": "string", "description": "表模型 ID（来自 get_table_models）"},
+                "columns": {"type": "array", "items": {"type": "string"}, "description": "可选，需返回的字段名，须在表模型字段白名单内"},
+                "conditions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field": {"type": "string"},
+                            "op": {"type": "string", "enum": ["eq", "neq", "gt", "gte", "lt", "lte", "like"]},
+                            "value": {},
+                        },
+                        "required": ["field", "op", "value"],
+                    },
+                    "description": "可选，AND 组合的过滤条件",
+                },
+                "limit": {"type": "integer", "description": "返回行数上限，默认 100，最大 500"},
+            },
+            ["resource_id"],
+        ),
+        _schema(
+            "generate_semantic_sql",
+            "查数问题第一阶段：依据用户问题和已授权数据集的业务字段中文词典/数据描述，先生成「语义 SQL」（使用中文业务名与指标口径表达查询意图，不涉及物理表名与数据库方言），并获取目标数据源的数据库类型、方言规则与物理字段映射。涉及数据表统计/查数时必须先调用本工具，再调用 query_dataset_sql。",
+            {
+                "question": {"type": "string", "description": "用户的原始查数问题"},
+                "semantic_sql": {"type": "string", "description": "用业务中文名编写的只读 SELECT 语义 SQL，表达查询口径、过滤、分组与排序"},
+                "resource_ids": {"type": "array", "items": {"type": "string"}, "description": "可选，涉及的数据表模型 ID；留空表示全部已授权表"},
+            },
+            ["question", "semantic_sql"],
+        ),
+        _schema(
+            "query_dataset_sql",
+            "查数问题第二阶段：将 generate_semantic_sql 产出的语义 SQL 翻译为目标数据库方言的可查询只读 SQL 并真实执行；后端会校验只读、授权表与字段白名单，单次最多返回 500 行。必须传入第一阶段生成的 semantic_sql。",
+            {
+                "semantic_sql": {"type": "string", "description": "第一阶段生成的语义 SQL"},
+                "sql": {"type": "string", "description": "依据目标数据库方言与物理字段映射生成的可执行 SELECT / WITH SQL，禁止任何写入或删除"},
+                "resource_ids": {"type": "array", "items": {"type": "string"}, "description": "可选，涉及的数据表模型 ID，用于限定表与字段白名单"},
+                "limit": {"type": "integer", "description": "返回行数上限，默认 200，最大 500"},
+            },
+            ["semantic_sql", "sql"],
+        ),
+        _schema(
             "save_report",
             "把最终报告或中间结果真实写入并返回报告文件链接；链接仅供平台展示，禁止写入报告正文或最终答复，也不要输出目录路径。",
             {
@@ -620,7 +741,7 @@ def builtin_tool_schemas() -> list[dict]:
         ),
         _schema(
             "search_agent_knowledge",
-            "优先使用：检索当前 Agent 专属知识库中的 PDF/MD 报告模板与手动输入业务口径；涉及报告写作规范、指标口径时必选本工具。",
+            "优先使用：按语义相似度检索当前 Agent 专属知识库中的报告模板与业务知识（指标口径、业务规则等）；涉及报告模板、指标口径时必选本工具。",
             {"query": {"type": "string", "description": "检索关键词"}, "limit": {"type": "integer", "description": "返回条数，默认 5"}},
             ["query"],
         ),
@@ -632,7 +753,7 @@ def builtin_tool_schemas() -> list[dict]:
         ),
         _schema(
             "run_python",
-            "在任务专属本地安全沙箱目录中真实执行 Python 代码并返回 stdout/stderr/退出码/耗时；默认断网、非 root、禁止访问宿主密钥与工作区外文件，适合数据计算、脚本处理与程序验证。",
+            "在任务专属本地安全沙箱目录中真实执行 Python 代码并返回 stdout/stderr/退出码/耗时；默认断网、非 root、禁止访问宿主密钥与工作区外文件，适合数据计算、脚本处理与程序验证。环境已预装 openpyxl、pandas、reportlab、matplotlib、pillow、python-docx、pypdf、httpx 等库，断网环境下不支持 pip install，请勿尝试安装新包。",
             {
                 "code": {"type": "string", "description": "要执行的完整 Python 脚本"},
                 "filename": {"type": "string", "description": "脚本文件名，默认 main.py"},
@@ -657,10 +778,250 @@ def builtin_tool_schemas() -> list[dict]:
     ]
 
 
+def _resource_dict(r: Any) -> dict:
+    if isinstance(r, dict):
+        return r
+    return {
+        "id": getattr(r, "id", ""),
+        "name": getattr(r, "name", ""),
+        "data_source_id": getattr(r, "data_source_id", None),
+        "meta_json": getattr(r, "meta_json", None) or {},
+    }
+
+
+async def _make_table_tool_executors(db: AsyncSession, resources: list[Any]) -> dict[str, Callable[..., Any]]:
+    """基于已加载表模型生成目录查询、语义 SQL 与只读 SQL 查询执行器。"""
+    catalog = [_resource_dict(r) for r in (resources or [])]
+    from app.agents.data_service import AgentDataService
+    from app.agents.db_connector import (
+        DIALECT_SPECS, _assert_readonly, execute_readonly_sql,
+        query_table, validate_sql_references,
+    )
+    from app.core.security import decrypt_secret
+
+    source_ids = list({
+        str(r.get("data_source_id") or (r.get("meta_json") or {}).get("source_id"))
+        for r in catalog
+        if r.get("data_source_id") or (r.get("meta_json") or {}).get("source_id")
+    })
+    source_map: dict[str, Any] = {}
+    if source_ids:
+        rows = (await db.execute(select(AgentDataSource).where(AgentDataSource.id.in_(source_ids)))).scalars().all()
+        source_map = {s.id: s for s in rows}
+
+    def _db_type_of(r: dict[str, Any]) -> str:
+        meta = r.get("meta_json") or {}
+        sid = r.get("data_source_id") or meta.get("source_id")
+        src = source_map.get(str(sid)) if sid else None
+        return str(meta.get("db_type") or (src.db_type if src else "file"))
+
+    def _cfg_of(r: dict[str, Any]) -> dict[str, Any]:
+        meta = r.get("meta_json") or {}
+        sid = r.get("data_source_id") or meta.get("source_id")
+        src = source_map.get(str(sid)) if sid else None
+        if src is None:
+            return {"db_type": "file", "file_path": str(r.get("uri") or meta.get("uri") or "")}
+        if meta.get("storage_backend") == "clickhouse" or (src.meta_json or {}).get("storage_backend") == "clickhouse":
+            from app.agents.db_connector import clickhouse_internal_config
+
+            return clickhouse_internal_config()
+        return {
+            "db_type": src.db_type, "host": src.host, "port": src.port,
+            "database": src.database, "username": src.username,
+            "password": decrypt_secret(src.encrypted_password) if src.encrypted_password else "",
+            "file_path": src.file_path,
+        }
+
+    async def _get_table_models() -> str:
+        from app.models import AgentResource, utcnow
+
+        items = []
+        for r in catalog:
+            meta = r.get("meta_json") or {}
+            if meta.get("enabled") is False:
+                continue
+            db_type = _db_type_of(r)
+            spec = DIALECT_SPECS.get(db_type, DIALECT_SPECS["file"])
+            transient = AgentResource(
+                id=r.get("id") or "", agent_id="",
+                data_source_id=r.get("data_source_id"),
+                resource_type="db" if meta.get("format") == "db_table" else "file",
+                name=r.get("name") or "", uri=meta.get("uri") or "", meta_json=meta,
+                created_at=utcnow(), updated_at=utcnow(),
+            )
+            serialized = AgentDataService._serialize_resource(transient)
+            items.append({
+                "resource_id": serialized["id"],
+                "name": serialized["name"],
+                "display_name": serialized["display_name"],
+                "source_name": serialized["source_name"],
+                "db_type": db_type,
+                "dialect_label": spec["label"],
+                "dialect_hint": spec["hint"],
+                "schema_name": serialized["schema_name"],
+                "table_name": serialized["table_name"],
+                "source_comment": serialized["source_comment"],
+                "description": serialized["description"],
+                "rows": serialized["rows"],
+                "columns": serialized["columns"],
+                "fields": serialized["field_meta"],
+                "numeric_stats": serialized["numeric_stats"],
+                "sample": serialized["sample"],
+            })
+        return json.dumps({"table_models": items}, ensure_ascii=False, default=str)[:MAX_TEXT_CHARS]
+
+    async def _query_data_table(
+        resource_id: str,
+        columns: list[str] | None = None,
+        conditions: list[dict[str, Any]] | None = None,
+        limit: int = 100,
+    ) -> str:
+        target = next((r for r in catalog if r.get("id") == resource_id), None)
+        if not target:
+            return json.dumps({"error": "表模型不存在或未授权给当前 Agent"}, ensure_ascii=False)
+        meta = target.get("meta_json") or {}
+        if meta.get("enabled") is False:
+            return json.dumps({"error": "该表模型已停用"}, ensure_ascii=False)
+        source_id = target.get("data_source_id") or meta.get("source_id")
+        cfg = _cfg_of(target)
+        if not source_id and cfg["db_type"] == "file":
+            return json.dumps({"error": "该表模型来自上传文件，请使用 list_files / read_file / analyze_text 读取"}, ensure_ascii=False)
+        allowed = list(meta.get("fields") or [])
+        result = await query_table(
+            cfg, str(meta.get("schema_name") or ""), str(meta.get("table_name") or ""),
+            allowed, columns, conditions, max(1, min(500, int(limit or 100))),
+        )
+        fm = meta.get("field_meta") or {}
+        result["columns_detail"] = [
+            {
+                "name": c,
+                "label_zh": (fm.get(c) or {}).get("label_zh") or "",
+                "description": (fm.get(c) or {}).get("description") or "",
+                "data_type": (fm.get(c) or {}).get("data_type") or "",
+            }
+            for c in result["columns"]
+        ]
+        return _dump_sql_result(result)
+
+    def _selected_catalog(resource_ids: list[str] | None) -> list[dict[str, Any]]:
+        wanted = {str(x) for x in (resource_ids or []) if x}
+        items = [r for r in catalog if (r.get("meta_json") or {}).get("enabled") is not False]
+        return [r for r in items if r.get("id") in wanted] if wanted else items
+
+    async def _generate_semantic_sql(
+        question: str, semantic_sql: str, resource_ids: list[str] | None = None
+    ) -> str:
+        """记录语义 SQL 并返回目标数据库方言与物理字段映射，供第二阶段翻译可执行 SQL。"""
+        clean = str(semantic_sql or "").strip()
+        if not clean:
+            return json.dumps({"error": "语义 SQL 不能为空"}, ensure_ascii=False)
+        _assert_readonly(clean)
+        targets = _selected_catalog(resource_ids)
+        if not targets:
+            return json.dumps({"error": "当前 Agent 没有已启用的数据表模型"}, ensure_ascii=False)
+        items = []
+        for r in targets:
+            meta = r.get("meta_json") or {}
+            db_type = _db_type_of(r)
+            spec = DIALECT_SPECS.get(db_type, DIALECT_SPECS["file"])
+            fm = meta.get("field_meta") or {}
+            items.append({
+                "resource_id": r.get("id"),
+                "display_name": meta.get("display_name") or r.get("name"),
+                "description": meta.get("description") or "",
+                "db_type": db_type,
+                "dialect_label": spec["label"],
+                "dialect_hint": spec["hint"],
+                "schema_name": meta.get("schema_name") or "",
+                "table_name": meta.get("table_name") or "",
+                "fields": [
+                    {
+                        "name": f,
+                        "label_zh": (fm.get(f) or {}).get("label_zh") or "",
+                        "description": (fm.get(f) or {}).get("description") or "",
+                        "data_type": (fm.get(f) or {}).get("data_type") or "",
+                    }
+                    for f in (meta.get("fields") or [])
+                ],
+            })
+        return json.dumps({
+            "question": str(question or "")[:2000],
+            "semantic_sql": clean,
+            "targets": items,
+            "next_step": "请依据上述 db_type / dialect_hint 与物理字段映射，将语义 SQL 翻译为该数据库方言的可执行只读 SQL，再调用 query_dataset_sql（同时传入 semantic_sql 与 sql）真实查询。",
+        }, ensure_ascii=False, default=str)[:MAX_TEXT_CHARS]
+
+    async def _query_dataset_sql(
+        semantic_sql: str, sql: str, resource_ids: list[str] | None = None, limit: int = 200
+    ) -> str:
+        """执行第二阶段物理 SQL：只读闸门 + 授权表/字段白名单 + 方言适配。"""
+        if not str(semantic_sql or "").strip():
+            return json.dumps({"error": "缺少第一阶段语义 SQL，请先调用 generate_semantic_sql"}, ensure_ascii=False)
+        clean_sql = str(sql or "").strip()
+        _assert_readonly(clean_sql)
+        targets = _selected_catalog(resource_ids)
+        if not targets:
+            return json.dumps({"error": "当前 Agent 没有已启用的数据表模型"}, ensure_ascii=False)
+        allowed_tables = [
+            {
+                "schema_name": (r.get("meta_json") or {}).get("schema_name") or "",
+                "table_name": (r.get("meta_json") or {}).get("table_name") or r.get("name") or "",
+                "fields": (r.get("meta_json") or {}).get("fields") or [],
+                "_resource": r,
+            }
+            for r in targets
+        ]
+        matched = validate_sql_references(clean_sql, allowed_tables)
+        db_types = {_db_type_of(m["_resource"]) for m in matched}
+        if len(db_types) > 1:
+            return json.dumps({"error": "SQL 跨不同数据库类型的源，暂不支持，请按数据源分别查询"}, ensure_ascii=False)
+        db_type = next(iter(db_types))
+        if db_type == "file":
+            return json.dumps({"error": "本地文件数据源不支持 SQL，请改用 query_data_table 按条件查询"}, ensure_ascii=False)
+        cfg = _cfg_of(matched[0]["_resource"])
+        result = await execute_readonly_sql(cfg, clean_sql, max(1, min(500, int(limit or 200))))
+        labels: dict[str, dict[str, str]] = {}
+        for m in matched:
+            meta = m["_resource"].get("meta_json") or {}
+            fm = meta.get("field_meta") or {}
+            for c in (meta.get("fields") or []):
+                labels[str(c)] = {
+                    "label_zh": (fm.get(c) or {}).get("label_zh") or "",
+                    "description": (fm.get(c) or {}).get("description") or "",
+                    "data_type": (fm.get(c) or {}).get("data_type") or "",
+                }
+        result["columns_detail"] = [
+            {"name": c, **labels.get(c, {"label_zh": "", "description": "", "data_type": ""})}
+            for c in result["columns"]
+        ]
+        return _dump_sql_result({
+            "semantic_sql": str(semantic_sql)[:2000],
+            "db_type": db_type,
+            "dialect": DIALECT_SPECS.get(db_type, {}).get("label", db_type),
+            "sql": clean_sql,
+            **result,
+        })
+
+    return {
+        "get_table_models": _get_table_models,
+        "query_data_table": _query_data_table,
+        "generate_semantic_sql": _generate_semantic_sql,
+        "query_dataset_sql": _query_dataset_sql,
+    }
+
+
 async def build_tool_registry(
-    db: AsyncSession, agent: Any, resources: list[Any], task_id: str = ""
+    db: AsyncSession,
+    agent: Any,
+    resources: list[Any],
+    task_id: str = "",
+    mcp_server_ids: list[str] | None = None,
 ) -> tuple[list[dict], dict[str, Callable[..., Any]]]:
-    """构建当前 Agent 可用的真实工具 schema 与执行函数表。"""
+    """构建当前 Agent 可用的真实工具 schema 与执行函数表。
+
+    MCP 属于第三方服务，不在 Agent 配置里固化：只注入本次任务输入框显式指定的 Server，
+    且执行前实时拉取 tools/list，函数名/参数变更后无需改配置即可生效。
+    """
     allowed = (agent.config_json or {}).get("tools")
     schemas = [s for s in builtin_tool_schemas() if not allowed or s["function"]["name"] in allowed]
     executors: dict[str, Callable[..., Any]] = {
@@ -676,36 +1037,133 @@ async def build_tool_registry(
         "run_python": lambda code, filename="main.py": tool_run_python(code, task_id, filename),
         "run_command": lambda command: tool_run_command(command, task_id),
         "write_file": lambda path, content: tool_write_file(path, content, task_id),
+        **await _make_table_tool_executors(db, resources),
     }
 
-    # 已注册 MCP Server 的具体工具直接暴露给模型，由后端执行真实 tools/call
-    try:
-        servers = (await db.execute(select(McpServer).where(McpServer.status == "online"))).scalars().all()
-    except Exception:
-        servers = []
+    # 仅注入本轮输入框指定的 MCP Server 的具体工具，工具清单实时拉取，由后端执行真实 tools/call
+    selected_ids = [str(x) for x in (mcp_server_ids or []) if x]
+    servers: list[McpServer] = []
+    if selected_ids:
+        try:
+            rows = (
+                await db.execute(select(McpServer).where(McpServer.id.in_(selected_ids)))
+            ).scalars().all()
+            rows = [s for s in rows if not getattr(s, "is_deleted", False)]
+            order = {sid: idx for idx, sid in enumerate(selected_ids)}
+            servers = sorted(rows, key=lambda s: order.get(s.id, len(order)))
+        except Exception:
+            servers = []
     for server in servers:
-        for item in server.tools_json or []:
-            if not isinstance(item, dict) or not item.get("name"):
+        tools = await fetch_mcp_tools(server)
+        safe_server = re.sub(r"[^A-Za-z0-9_-]+", "_", server.name or "") or server.id[:8]
+        for item in tools:
+            raw_name = str(item.get("name") or "").strip()
+            if not raw_name:
                 continue
-            tool_name = f"mcp__{re.sub(r'[^A-Za-z0-9_-]+', '_', server.name)}__{item['name']}"
-            if allowed and tool_name not in allowed:
-                continue
+            safe_tool = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_name)
+            tool_name = f"mcp__{safe_server}__{safe_tool}"
+            if tool_name in executors:
+                tool_name = f"{tool_name}_{server.id[:6]}"
             schemas.append({
                 "type": "function",
                 "function": {
                     "name": tool_name,
-                    "description": f"[MCP:{server.name}] {item.get('description') or item['name']}",
+                    "description": f"[MCP:{server.name}] {item.get('description') or raw_name}",
                     "parameters": item.get("inputSchema") or {"type": "object", "properties": {}},
                 },
             })
-            def _make_runner(server_name: str, mcp_tool: str):
+            def _make_runner(server_id: str, mcp_tool: str):
                 async def _run(**kwargs):
-                    return await tool_mcp_call(db, server_name, mcp_tool, kwargs)
+                    return await tool_mcp_call(db, server_id, mcp_tool, kwargs)
                 return _run
 
-            executors[tool_name] = _make_runner(server.name, item["name"])
+            executors[tool_name] = _make_runner(server.id, raw_name)
 
     return schemas, executors
+
+
+def _sanitize_numbers(value: Any) -> Any:
+    """把 NaN / Infinity 等非标准 JSON 数值转成字符串，保证前端 JSON.parse 成功。"""
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_numbers(v) for v in value]
+    return value
+
+
+def _dump_sql_result(payload: dict[str, Any], limit: int = MAX_SQL_RESULT_CHARS) -> str:
+    """序列化查数结果：超长时按行裁剪而不是截断字符串，保证前端始终能解析成表格。"""
+    data = _sanitize_numbers(dict(payload))
+    raw = json.dumps(data, ensure_ascii=False, default=str)
+    if len(raw) <= limit:
+        return raw
+    rows = data.get("rows")
+    if isinstance(rows, list) and rows:
+        total = len(rows)
+        keep = total
+        while keep > 0:
+            keep = keep // 2
+            candidate = {
+                **data, "rows": rows[:keep],
+                "truncated": True, "rows_omitted": total - keep,
+            }
+            raw = json.dumps(candidate, ensure_ascii=False, default=str)
+            if len(raw) <= limit:
+                return raw
+        candidate = {**data, "rows": [], "truncated": True, "rows_omitted": total}
+        raw = json.dumps(candidate, ensure_ascii=False, default=str)
+        if len(raw) <= limit:
+            return raw
+    return json.dumps(
+        {"error": "查询结果超出平台展示上限，请缩小查询范围后重试", "truncated": True},
+        ensure_ascii=False,
+    )
+
+
+def compact_observation_for_model(
+    name: str, text: str, limit: int = MAX_TEXT_CHARS
+) -> str:
+    """回灌给模型的查数结果：保持 JSON 合法并压缩到上下文上限内。
+
+    完整结果仍保存在执行轨迹中供前端表格展示，模型侧只保留可容纳的前若干行，
+    避免大结果挤占上下文或截断成非法 JSON 误导模型。
+    """
+    if name not in SQL_RESULT_TOOLS:
+        return text[:limit]
+    if len(text) <= limit:
+        return text
+    try:
+        data = json.loads(text)
+    except Exception:
+        return text[:limit]
+    if not isinstance(data, dict):
+        return text[:limit]
+    rows = data.get("rows")
+    if isinstance(rows, list) and rows:
+        total = len(rows)
+        keep = total
+        while keep > 0:
+            keep = keep // 2
+            candidate = {
+                **data, "rows": rows[:keep],
+                "rows_omitted": total - keep,
+                "note": (
+                    f"完整结果共 {total} 行，模型上下文仅保留前 {keep} 行；"
+                    "完整数据已展示给用户，回答时不要声称只查到这些行。"
+                ),
+            }
+            raw = json.dumps(candidate, ensure_ascii=False, default=str)
+            if len(raw) <= limit:
+                return raw
+        slim = {
+            k: v for k, v in data.items()
+            if k in ("error", "semantic_sql", "sql", "columns", "count", "truncated",
+                     "dialect", "db_type", "rows_omitted")
+        }
+        return json.dumps(slim, ensure_ascii=False, default=str)[:limit]
+    return text[:limit]
 
 
 async def execute_tool_call(
@@ -721,7 +1179,8 @@ async def execute_tool_call(
         if hasattr(result, "__await__"):
             result = await result
         text = str(result)
-        return text[:MAX_TEXT_CHARS], True
+        limit = MAX_SQL_RESULT_CHARS if name in SQL_RESULT_TOOLS else MAX_TEXT_CHARS
+        return text[:limit], True
     except TypeError as exc:
         return f"工具 {name} 参数错误：{exc}", False
     except Exception as exc:

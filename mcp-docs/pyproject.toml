@@ -1,0 +1,21 @@
+[project]
+name = "aipostway-mcp-docs"
+version = "1.0.0"
+description = "AIPostway Word/PDF 文档解析与编辑 MCP Server（Streamable HTTP）"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi==0.115.12",
+    "uvicorn[standard]==0.34.2",
+    "pypdf==5.4.0",
+    "pdfplumber==0.11.7",
+    "reportlab==5.2.0",
+    "python-docx==1.2.0",
+    "pillow==13.0.0",
+]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true

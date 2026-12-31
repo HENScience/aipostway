@@ -17,10 +17,15 @@ class AdminRepository:
         return (await self.db.execute(select(Organization).where(Organization.code == code))).scalar_one_or_none()
 
     async def get_org(self, org_id: str) -> Organization | None:
-        return await self.db.get(Organization, org_id)
+        org = await self.db.get(Organization, org_id)
+        return org if org and not org.is_deleted else None
 
     async def get_role_by_code(self, code: str) -> Role | None:
-        return (await self.db.execute(select(Role).where(Role.code == code))).scalar_one_or_none()
+        return (
+            await self.db.execute(
+                select(Role).where(Role.code == code, Role.is_deleted.is_(False))
+            )
+        ).scalar_one_or_none()
 
     async def list_roles(self) -> list[Role]:
         return list((await self.db.execute(select(Role).where(Role.is_deleted.is_(False)))).scalars().all())

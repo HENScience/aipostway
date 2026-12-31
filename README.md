@@ -121,6 +121,7 @@ Compose 项目名固定为 `aipostway`（`docker-compose.yml` 顶层 `name: aipo
 | PostgreSQL | `localhost:5432` |
 | Redis | `localhost:6379` |
 | MinIO S3 API / 控制台 | `localhost:9000` / `localhost:9001`（默认 `minioadmin` / `minioadmin`） |
+| ClickHouse HTTP | `localhost:8123`（上传的 Excel/CSV 导入此处，`aipostway_data` 库） |
 
 ```bash
 docker compose logs -f api          # 查看 API 日志
@@ -283,6 +284,8 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | `minioadmin` / `minioadmin` | MinIO 访问凭据 |
 | `MINIO_BUCKET` | `aipostway-reports` | 报告存储桶（不存在时自动创建） |
 | `MINIO_SECURE` | `false` | 是否使用 HTTPS 连接 MinIO |
+| `CLICKHOUSE_HOST` / `CLICKHOUSE_PORT` / `CLICKHOUSE_DB` | `clickhouse` / `8123` / `aipostway_data` | 上传文件导入的 ClickHouse 服务 |
+| `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | `aipostway` / `change-me` | ClickHouse 凭据（生产必须修改） |
 | `RATE_LIMIT_RPM` | `600` | 网关每分钟请求限流阈值 |
 | `AGENT_MAX_STEPS` | `8` | Agent 最大执行轮次 |
 | `UPSTREAM_TIMEOUT_SECONDS` | `120` | 上游模型请求超时（秒） |

@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/0"
     redis_memory: bool = False
 
+    # 上传的 Excel/CSV 数据文件统一导入 ClickHouse 供只读查询
+    clickhouse_host: str = "clickhouse"
+    clickhouse_port: int = 8123
+    clickhouse_db: str = "aipostway_data"
+    clickhouse_user: str = "aipostway"
+    clickhouse_password: str = "change-me"
+
     jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_ttl_minutes: int = 15

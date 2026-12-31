@@ -28,6 +28,17 @@ dependencies = [
     "openpyxl==3.1.5",
     "xlrd==2.0.2",
     "pypdf==5.4.0",
+    "reportlab==5.2.0",
+    "pandas==3.1.2",
+    "matplotlib==3.11.2",
+    "pillow==13.0.0",
+    "python-docx==1.2.0",
+    "oracledb==26.2.0",
+    "pymssql==2.6.1",
+    "clickhouse-connect==0.8.18",
+    "hdbcli==2.31.22",
+    "thrift==0.16.0",
+    "pyhive[hive-pure-sasl]==0.7.0",
 ]
 
 [dependency-groups]
@@ -39,6 +50,10 @@ dev = [
 
 [tool.uv]
 package = false
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
 
 [tool.ruff]
 line-length = 120

@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from app.admin.repository import AdminRepository
-from app.admin.schemas import ApiKeyCreate, GrantCreate, OrgCreate, RoleCreate, UserCreate
+from app.admin.schemas import (
+    ApiKeyCreate, GrantCreate, GrantUpdate, OrgCreate, OrgUpdate,
+    RoleCreate, RoleUpdate, UserCreate, UserUpdate,
+)
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.core.redis import cache
 from app.core.security import generate_api_key, hash_password
@@ -86,6 +89,175 @@ class AdminService:
 
     async def list_roles(self, principal: Principal) -> list[Role]:
         return await self.repo.list_roles()
+
+    # ------------------------------------------------------------------ #
+    # 编辑与删除：组织、用户、角色、资源授权
+    # ------------------------------------------------------------------ #
+    async def _get_org(self, org_id: str) -> Organization:
+        org = await self.repo.get_org(org_id)
+        if not org:
+            raise NotFoundError("组织不存在")
+        return org
+
+    async def _get_role(self, role_id: str) -> Role:
+        role = await self.repo.get_role(role_id)
+        if not role or role.is_deleted:
+            raise NotFoundError("角色不存在")
+        return role
+
+    async def _clear_role_perm_cache(self, role_id: str) -> None:
+        from sqlalchemy import select
+
+        members = (
+            await self.repo.db.execute(
+                select(Membership.user_id).where(Membership.role_id == role_id)
+            )
+        ).scalars().all()
+        for uid in members:
+            await cache.delete(f"aipostway:perm:{uid}")
+
+    async def update_org(self, org_id: str, body: OrgUpdate, principal: Principal) -> Organization:
+        self._check(principal, ADMIN_PERM)
+        org = await self._get_org(org_id)
+        data = body.model_dump(exclude_unset=True)
+        if "code" in data and data["code"] != org.code:
+            exists = await self.repo.get_org_by_code(data["code"])
+            if exists and exists.id != org.id:
+                raise ConflictError("组织编码已存在")
+        for field, value in data.items():
+            setattr(org, field, value)
+        await self.repo.db.commit()
+        await self.repo.db.refresh(org)
+        return org
+
+    async def delete_org(self, org_id: str, principal: Principal) -> None:
+        self._check(principal, ADMIN_PERM)
+        org = await self._get_org(org_id)
+        if org.code == "default":
+            raise ConflictError("默认企业组织不可删除")
+        org.is_deleted = True
+        org.status = "disabled"
+        await self.repo.db.commit()
+
+    async def update_user(self, user_id: str, body: UserUpdate, principal: Principal) -> dict:
+        self._check(principal, ADMIN_PERM)
+        from sqlalchemy import select
+
+        user = await self.repo.db.get(User, user_id)
+        if not user or user.is_deleted:
+            raise NotFoundError("用户不存在")
+        data = body.model_dump(exclude_unset=True)
+        if "email" in data:
+            email = data.pop("email").lower()
+            exists = (
+                await self.repo.db.execute(
+                    select(User).where(User.email == email, User.id != user.id)
+                )
+            ).scalar_one_or_none()
+            if exists:
+                raise ConflictError("该邮箱已注册")
+            user.email = email
+        if "password" in data:
+            user.password_hash = hash_password(data.pop("password"))
+        role_code = data.pop("role_code", None)
+        org_id = data.pop("org_id", None)
+        for field, value in data.items():
+            setattr(user, field, value)
+        membership = await self.repo.get_membership(user.id)
+        if org_id is not None or role_code is not None:
+            target_org = org_id or (membership.org_id if membership else "")
+            if not await self.repo.get_org(target_org):
+                raise NotFoundError("组织不存在")
+            new_role = None
+            if role_code is not None:
+                new_role = await self.repo.get_role_by_code(role_code)
+                if not new_role:
+                    raise NotFoundError("角色不存在")
+            if membership:
+                membership.org_id = target_org
+                if new_role:
+                    membership.role_id = new_role.id
+            elif target_org and new_role:
+                self.repo.db.add(Membership(user_id=user.id, org_id=target_org, role_id=new_role.id))
+            else:
+                raise ConflictError("用户缺少组织与角色归属")
+        await self.repo.db.commit()
+        await cache.delete(f"aipostway:perm:{user.id}")
+        membership = await self.repo.get_membership(user.id)
+        role = await self.repo.db.get(Role, membership.role_id) if membership else None
+        return {
+            "id": user.id, "email": user.email, "display_name": user.display_name,
+            "status": user.status, "org_id": membership.org_id if membership else "",
+            "role_code": role.code if role else "",
+        }
+
+    async def delete_user(self, user_id: str, principal: Principal) -> None:
+        self._check(principal, ADMIN_PERM)
+        if principal.user_id == user_id:
+            raise ConflictError("不能删除当前登录账号")
+        user = await self.repo.db.get(User, user_id)
+        if not user or user.is_deleted:
+            raise NotFoundError("用户不存在")
+        user.is_deleted = True
+        user.status = "disabled"
+        membership = await self.repo.get_membership(user.id)
+        if membership:
+            membership.is_deleted = True
+        await self.repo.db.commit()
+        await cache.delete(f"aipostway:perm:{user.id}")
+
+    async def update_role(self, role_id: str, body: RoleUpdate, principal: Principal) -> Role:
+        self._check(principal, ADMIN_PERM)
+        role = await self._get_role(role_id)
+        data = body.model_dump(exclude_unset=True)
+        for field, value in data.items():
+            setattr(role, field, value)
+        await self.repo.db.commit()
+        await self.repo.db.refresh(role)
+        await self._clear_role_perm_cache(role.id)
+        return role
+
+    async def delete_role(self, role_id: str, principal: Principal) -> None:
+        self._check(principal, ADMIN_PERM)
+        from sqlalchemy import select
+
+        role = await self._get_role(role_id)
+        if role.code == "super_admin":
+            raise ConflictError("超级管理员角色不可删除")
+        used = (
+            await self.repo.db.execute(
+                select(Membership.id).where(
+                    Membership.role_id == role.id, Membership.is_deleted.is_(False)
+                )
+            )
+        ).scalars().first()
+        if used:
+            raise ConflictError("该角色已分配给用户，请先修改用户角色后再删除")
+        role.is_deleted = True
+        await self.repo.db.commit()
+        await self._clear_role_perm_cache(role.id)
+
+    async def _get_grant(self, grant_id: str) -> ResourceGrant:
+        grant = await self.repo.db.get(ResourceGrant, grant_id)
+        if not grant or grant.is_deleted:
+            raise NotFoundError("资源授权不存在")
+        return grant
+
+    async def update_grant(self, grant_id: str, body: GrantUpdate, principal: Principal) -> ResourceGrant:
+        self._check(principal, ADMIN_PERM)
+        grant = await self._get_grant(grant_id)
+        data = body.model_dump(exclude_unset=True)
+        for field, value in data.items():
+            setattr(grant, field, value)
+        await self.repo.db.commit()
+        await self.repo.db.refresh(grant)
+        return grant
+
+    async def delete_grant(self, grant_id: str, principal: Principal) -> None:
+        self._check(principal, ADMIN_PERM)
+        grant = await self._get_grant(grant_id)
+        grant.is_deleted = True
+        await self.repo.db.commit()
 
     async def create_grant(self, body: GrantCreate, principal: Principal) -> ResourceGrant:
         self._check(principal, ADMIN_PERM)

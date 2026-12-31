@@ -20,7 +20,31 @@ class ModelsRepository:
     async def get_provider(self, provider_id: str) -> Provider | None:
         return await self.db.get(Provider, provider_id)
 
+    async def recover_cooled_keys(self, provider_id: str) -> int:
+        """冷却到期后自动恢复 Key 为 active，避免永久停留在 cooling 状态。"""
+        now = datetime.now(timezone.utc)
+        keys = (
+            await self.db.execute(
+                select(ProviderKey).where(
+                    ProviderKey.provider_id == provider_id,
+                    ProviderKey.is_deleted.is_(False),
+                    ProviderKey.status == "cooling",
+                    (ProviderKey.cooling_until.is_(None)) | (ProviderKey.cooling_until <= now),
+                )
+            )
+        ).scalars().all()
+        if not keys:
+            return 0
+        for key in keys:
+            key.status = "active"
+            key.fail_count = 0
+            key.cooling_until = None
+            key.last_error = None
+        await self.db.commit()
+        return len(keys)
+
     async def get_keys(self, provider_id: str) -> list[ProviderKey]:
+        await self.recover_cooled_keys(provider_id)
         return list(
             (
                 await self.db.execute(

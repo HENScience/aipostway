@@ -173,14 +173,54 @@ class Agent(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
 
 
+class AgentDataSource(Base, TimestampMixin):
+    """Agent 外部数据源连接：加密保存凭据，仅用于只读库表探测与授权查询。"""
+    __tablename__ = "agent_data_sources"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    db_type: Mapped[str] = mapped_column(String(24), nullable=False)  # postgresql|mysql|oracle|hana|sqlserver|sqlite|clickhouse|hive|file
+    meta_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    database: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    encrypted_password: Mapped[str | None] = mapped_column(Text, nullable=True)
+    masked_password: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AgentResource(Base, TimestampMixin):
+    """Agent 表模型：来自上传数据文件或外部数据源加载的库表，含中文字段词典。"""
     __tablename__ = "agent_resources"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
+    data_source_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
     resource_type: Mapped[str] = mapped_column(String(24), nullable=False)  # file|db
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     uri: Mapped[str] = mapped_column(String(512), nullable=False)
     meta_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class AgentImportJob(Base, TimestampMixin):
+    """Hive 离线迁移导入任务：后台分批抽取源表/分区写入 ClickHouse，记录进度与结果。"""
+    __tablename__ = "agent_import_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
+    source_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    job_type: Mapped[str] = mapped_column(String(24), default="hive_import", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False)  # queued|running|succeeded|failed
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    imported_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    config_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    summary_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AgentKnowledge(Base, TimestampMixin):
@@ -189,7 +229,8 @@ class AgentKnowledge(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), index=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
-    source_type: Mapped[str] = mapped_column(String(24), default="manual", nullable=False)  # pdf|md|manual
+    source_type: Mapped[str] = mapped_column(String(24), default="manual", nullable=False)  # pdf|docx|md|manual
+    knowledge_type: Mapped[str] = mapped_column(String(24), default="business", nullable=False)  # template|business
     source_file: Mapped[str | None] = mapped_column(String(512), nullable=True)
     content: Mapped[str] = mapped_column(Text, default="", nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -236,6 +277,7 @@ class AgentTask(Base, TimestampMixin):
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     retry_of_task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    options_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
 
 class AgentStep(Base, TimestampMixin):

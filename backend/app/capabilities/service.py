@@ -24,7 +24,7 @@ class CapabilitiesService:
     async def create_mcp(self, body, principal: Principal) -> McpServer:
         self._check(principal, "capability:manage")
         if body.endpoint.startswith("http"):
-            validate_endpoint(body.endpoint)
+            validate_endpoint(body.endpoint, allow_private=True)
         obj = McpServer(
             org_id=principal.org_id,
             name=body.name,

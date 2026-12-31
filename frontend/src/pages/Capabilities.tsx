@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Boxes, Plus, RefreshCw, Server, X } from 'lucide-react';
 import { get, post } from '../api/client';
 import type { McpServer, Skill } from '../api/types';
 import { Badge, Card, Modal, StateView, useToast } from '../components/ui';
@@ -13,12 +13,21 @@ export function CapabilitiesPage() {
   const [modal, setModal] = useState<'mcp' | 'skill' | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [tools, setTools] = useState<Array<Record<string, unknown>>>([]);
-  const [toolsOf, setToolsOf] = useState<string | null>(null);
+  const [toolsOf, setToolsOf] = useState<McpServer | null>(null);
 
-  const invalidate = () => { qc.invalidateQueries({ queryKey: ['mcp-servers'] }); qc.invalidateQueries({ queryKey: ['skills'] }); };
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ['mcp-servers'] });
+    qc.invalidateQueries({ queryKey: ['skills'] });
+  };
   const fetchTools = useMutation({
-    mutationFn: (id: string) => post<{ tools: Array<Record<string, unknown>> }>(`/api/v1/capabilities/mcp-servers/${id}/fetch-tools`),
-    onSuccess: (data, id) => { setTools(data.tools || []); setToolsOf(id); invalidate(); toast('工具列表已拉取', 'success'); },
+    mutationFn: (m: McpServer) =>
+      post<{ tools: Array<Record<string, unknown>> }>(`/api/v1/capabilities/mcp-servers/${m.id}/fetch-tools`),
+    onSuccess: (data, m) => {
+      setTools(data.tools || []);
+      setToolsOf(m);
+      invalidate();
+      toast(`已拉取 ${m.name} 的 ${(data.tools || []).length} 个工具`, 'success');
+    },
     onError: (e: Error) => toast(e.message, 'error'),
   });
 
@@ -40,6 +49,7 @@ export function CapabilitiesPage() {
         });
       }
       setModal(null);
+      setForm({});
       invalidate();
       toast('登记成功', 'success');
     } catch (e) {
@@ -47,77 +57,164 @@ export function CapabilitiesPage() {
     }
   }
 
+  function paramNames(t: Record<string, unknown>): string {
+    const schema = (t.inputSchema || t.input_schema || {}) as Record<string, unknown>;
+    const props = (schema.properties || {}) as Record<string, unknown>;
+    const keys = Object.keys(props);
+    return keys.length ? keys.join(', ') : '无参数';
+  }
+
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">MCP 与 Skill 能力中心</h1>
-          <p className="page-desc">登记 MCP Server 与 Skill 能力包，按工具粒度授权给 Agent 使用</p>
-        </div>
-        <div className="head-actions">
-          <button className="btn" onClick={() => { setModal('mcp'); setForm({}); }}><Plus /> 登记 MCP Server</button>
-          <button className="btn primary" onClick={() => { setModal('skill'); setForm({}); }}><Plus /> 上传 Skill</button>
+          <h1 className="page-title">能力中心</h1>
+          <p className="page-desc">MCP Server 与 Skill 能力包分区管理；MCP 不固化进 Agent 配置，在对话输入框按次引用并在执行时实时解析工具清单</p>
         </div>
       </div>
 
-      <Card title={`MCP Server · 已登记 ${mcps.data?.length || 0} 个`} sub="支持 stdio 与 streamable HTTP 传输方式" style={{ marginBottom: 16 }}>
-        <StateView loading={mcps.isLoading} error={mcps.error} empty={!mcps.data?.length}>
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>名称</th><th>传输方式</th><th>Endpoint</th><th>工具数</th><th>状态</th><th>操作</th></tr></thead>
-              <tbody>
-                {(mcps.data || []).map((m) => (
-                  <tr key={m.id}>
-                    <td><strong>{m.name}</strong></td>
-                    <td>{m.transport}</td>
-                    <td className="mono">{m.endpoint}</td>
-                    <td>{(m.tools_json || []).length}</td>
-                    <td><Badge status={m.status} /></td>
-                    <td><button className="btn sm" onClick={() => fetchTools.mutate(m.id)}><RefreshCw /> 拉取工具</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* 分区一：MCP Server */}
+      <section className="cap-section">
+        <div className="cap-section-head">
+          <div className="cap-section-title-row">
+            <div className="cap-section-icon"><Server size={20} /></div>
+            <div>
+              <div className="cap-section-title">
+                MCP Server
+                <span className="cap-count">{mcps.data?.length || 0}</span>
+              </div>
+              <div className="cap-section-desc">
+                接入外部工具服务，支持 stdio 与 streamable HTTP 传输；拉取工具后可按工具粒度授权
+              </div>
+            </div>
           </div>
-        </StateView>
-      </Card>
+          <button className="btn primary" onClick={() => { setModal('mcp'); setForm({}); }}>
+            <Plus /> 登记 MCP Server
+          </button>
+        </div>
 
-      <div className="grid grid-2">
-        <Card title="工具清单" sub={toolsOf ? `来自 Server ${toolsOf.slice(0, 8)} · 可按工具粒度授权给 Agent` : '点击上方「拉取工具」展示工具与参数 schema'}>
-          <StateView loading={fetchTools.isPending} empty={!tools.length} emptyText="尚未拉取工具">
-            <div className="table-wrap">
-              <table>
-                <thead><tr><th>工具名称</th><th>说明</th></tr></thead>
-                <tbody>
-                  {tools.map((t, i) => (
-                    <tr key={String(t.name || i)}>
-                      <td className="mono">{String(t.name || `tool_${i}`)}</td>
-                      <td style={{ color: 'var(--text-secondary)' }}>{String(t.description || '—')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </StateView>
-        </Card>
-
-        <Card title={`Skill 能力包 · ${skills.data?.length || 0} 个`} sub="支持参数 schema 与版本管理">
-          <StateView loading={skills.isLoading} error={skills.error} empty={!skills.data?.length}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {(skills.data || []).map((s) => (
-                <div key={s.id} className="step-card" style={{ marginBottom: 0 }}>
-                  <div className="step-top">
-                    <strong>{s.name}</strong>
-                    <span className="badge brand">v{s.version}</span>
-                    <Badge status={s.status} />
-                  </div>
-                  <div className="step-body">{s.description || '暂无描述'}</div>
+        {mcps.isLoading || mcps.error || !mcps.data?.length ? (
+          <Card>
+            <StateView loading={mcps.isLoading} error={mcps.error} empty={!mcps.data?.length} emptyText="尚未登记 MCP Server" />
+          </Card>
+        ) : (
+          <div className="cap-grid">
+            {mcps.data.map((m) => (
+              <div key={m.id} className={`cap-item ${toolsOf?.id === m.id ? 'is-selected' : ''}`}>
+                <div className="cap-item-head">
+                  <div className="cap-item-name">{m.name}</div>
+                  <Badge status={m.status} />
                 </div>
-              ))}
+                <div className="cap-item-meta">
+                  <div className="cap-item-row">
+                    <span className="cap-item-label">传输方式</span>
+                    <span className="cap-item-value">{m.transport}</span>
+                  </div>
+                  <div className="cap-item-row">
+                    <span className="cap-item-label">Endpoint</span>
+                    <span className="cap-item-value mono" title={m.endpoint}>{m.endpoint}</span>
+                  </div>
+                  <div className="cap-item-row">
+                    <span className="cap-item-label">已登记工具</span>
+                    <span className="cap-item-value">{(m.tools_json || []).length} 个</span>
+                  </div>
+                </div>
+                <div className="cap-item-foot">
+                  <span className="cap-item-hint">从服务端实时同步工具清单</span>
+                  <button
+                    className="btn sm"
+                    disabled={fetchTools.isPending}
+                    onClick={() => fetchTools.mutate(m)}
+                  >
+                    <RefreshCw /> 拉取工具
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {toolsOf && (
+          <Card
+            className="cap-tools-panel"
+            title="工具清单"
+            sub={`来自 ${toolsOf.name} · 可按工具粒度授权给 Agent`}
+            actions={
+              <button className="btn ghost sm" onClick={() => { setToolsOf(null); setTools([]); }} aria-label="收起工具清单">
+                <X size={15} /> 收起
+              </button>
+            }
+          >
+            <StateView loading={fetchTools.isPending} empty={!tools.length} emptyText="该服务暂无可用工具">
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>工具名称</th><th>说明</th><th>参数</th></tr></thead>
+                  <tbody>
+                    {tools.map((t, i) => (
+                      <tr key={String(t.name || i)}>
+                        <td className="mono">{String(t.name || `tool_${i}`)}</td>
+                        <td style={{ color: 'var(--text-secondary)' }}>{String(t.description || '—')}</td>
+                        <td className="mono" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{paramNames(t)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </StateView>
+          </Card>
+        )}
+      </section>
+
+      {/* 分区二：Skill 能力包 */}
+      <section className="cap-section">
+        <div className="cap-section-head">
+          <div className="cap-section-title-row">
+            <div className="cap-section-icon"><Boxes size={20} /></div>
+            <div>
+              <div className="cap-section-title">
+                Skill 能力包
+                <span className="cap-count">{skills.data?.length || 0}</span>
+              </div>
+              <div className="cap-section-desc">
+                沉淀可复用的任务规范与参数 Schema，支持版本管理并在 Agent 配置中绑定
+              </div>
             </div>
-          </StateView>
-        </Card>
-      </div>
+          </div>
+          <button className="btn" onClick={() => { setModal('skill'); setForm({}); }}>
+            <Plus /> 上传 Skill
+          </button>
+        </div>
+
+        {skills.isLoading || skills.error || !skills.data?.length ? (
+          <Card>
+            <StateView loading={skills.isLoading} error={skills.error} empty={!skills.data?.length} emptyText="尚未登记 Skill 能力包" />
+          </Card>
+        ) : (
+          <div className="cap-grid">
+            {skills.data.map((s) => {
+              const schema = (s.schema_json || {}) as Record<string, unknown>;
+              const props = (schema.properties || {}) as Record<string, unknown>;
+              const paramCount = Object.keys(props).length;
+              return (
+                <div key={s.id} className="cap-item">
+                  <div className="cap-item-head">
+                    <div className="cap-item-name">{s.name}</div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <span className="badge brand">v{s.version}</span>
+                      <Badge status={s.status} />
+                    </div>
+                  </div>
+                  <div className="cap-item-desc">{s.description || '暂无描述'}</div>
+                  <div className="cap-item-foot">
+                    <span className="cap-item-hint">参数 Schema：{paramCount} 项</span>
+                    <span className="cap-item-hint mono" title={s.id}>{s.id.slice(0, 8)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {modal && (
         <Modal

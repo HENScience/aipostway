@@ -66,6 +66,27 @@ services:
       - "9000:9000"
       - "9001:9001"
 
+  # ClickHouse：上传的 Excel/CSV 数据文件统一导入此处，供 Agent 只读 SQL 查询
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-aipostway_data}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-aipostway}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "8123:8123"
+
   api:
     build: ./backend
     env_file: .env
@@ -77,12 +98,19 @@ services:
       MINIO_ENDPOINT: minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-aipostway_data}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-aipostway}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       minio:
+        condition: service_healthy
+      clickhouse:
         condition: service_healthy
     volumes:
       - storage_data:/app/storage
@@ -107,6 +135,11 @@ services:
       MINIO_ENDPOINT: minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-aipostway_data}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-aipostway}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,8 +147,26 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      clickhouse:
+        condition: service_healthy
     volumes:
       - storage_data:/app/storage
+    restart: unless-stopped
+
+  # Word/PDF 文档解析与编辑 MCP Server（Streamable HTTP JSON-RPC）
+  mcp-docs:
+    build: ./mcp-docs
+    environment:
+      DOCS_ROOT: /app/docs
+    volumes:
+      - storage_data:/app/docs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "9002:8000"
     restart: unless-stopped
 
   web:
@@ -132,4 +183,5 @@ volumes:
   mysql_data:
   redis_data:
   minio_data:
+  clickhouse_data:
   storage_data:

@@ -26,11 +26,11 @@ from app.shared.deps import Principal
 logger = get_logger("aipostway.models")
 
 
-def validate_endpoint(url: str) -> None:
+def validate_endpoint(url: str, *, allow_private: bool = False) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ConflictError("厂商 Base URL 必须是合法的 http/https 地址")
-    if get_settings().env == "production":
+    if get_settings().env == "production" and not allow_private:
         try:
             ip = ipaddress.ip_address(parsed.hostname)
         except ValueError:
@@ -148,7 +148,9 @@ class ModelsService:
         cached = await cache.get(cache_key)
         keys = await self.repo.healthy_keys(provider_id)
         if not keys:
-            raise ServiceUnavailableError("该厂商暂无可用 API Key，请检查密钥状态或配额")
+            provider = await self.repo.get_provider(provider_id)
+            name = provider.name if provider else provider_id
+            raise ServiceUnavailableError(f"厂商「{name}」暂无可用 API Key，请检查密钥状态或配额")
         cursor = int(cached or "0")
         weighted: list[ProviderKey] = []
         for k in keys:

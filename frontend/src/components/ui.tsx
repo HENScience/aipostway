@@ -126,15 +126,19 @@ export function Modal({
   onClose,
   children,
   footer,
+  wide = false,
+  className = '',
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  wide?: boolean;
+  className?: string;
 }) {
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+      <div className={`modal ${wide ? 'wide' : ''} ${className}`}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h3 className="modal-title">{title}</h3>
           <button className="btn ghost sm" onClick={onClose} aria-label="关闭"><X size={16} /></button>

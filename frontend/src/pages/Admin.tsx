@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
-import { get, post } from '../api/client';
-import type { GrantItem, Organization, RoleItem, UserItem } from '../api/types';
+import { Pencil, Trash2 } from 'lucide-react';
+import { del, get, patch } from '../api/client';
+import type { GrantItem, Me, Organization, RoleItem, UserItem } from '../api/types';
 import { Badge, Card, Modal, StateView, useToast } from '../components/ui';
 
 const ALL_PERMISSIONS = [
@@ -11,70 +11,135 @@ const ALL_PERMISSIONS = [
   'knowledge:read', 'knowledge:manage', 'apikey:manage', 'admin:manage',
 ];
 
+type Kind = 'org' | 'user' | 'role' | 'grant';
+
+function Actions({ children }: { children: React.ReactNode }) {
+  return <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>{children}</div>;
+}
+
 export function AdminPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [tab, setTab] = useState<'orgs' | 'users' | 'roles' | 'grants'>('orgs');
+  const me = useQuery({ queryKey: ['me'], queryFn: () => get<Me>('/api/v1/auth/me') });
   const orgs = useQuery({ queryKey: ['orgs'], queryFn: () => get<Organization[]>('/api/v1/admin/orgs') });
   const users = useQuery({ queryKey: ['users'], queryFn: () => get<UserItem[]>('/api/v1/admin/users') });
   const roles = useQuery({ queryKey: ['roles'], queryFn: () => get<RoleItem[]>('/api/v1/admin/roles') });
   const grants = useQuery({ queryKey: ['grants'], queryFn: () => get<GrantItem[]>('/api/v1/admin/grants') });
 
-  const [modal, setModal] = useState<'org' | 'user' | 'role' | 'grant' | null>(null);
+  const [editing, setEditing] = useState<{ kind: Kind; id: string } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
 
-  const create = useMutation({
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['orgs'] });
+    qc.invalidateQueries({ queryKey: ['users'] });
+    qc.invalidateQueries({ queryKey: ['roles'] });
+    qc.invalidateQueries({ queryKey: ['grants'] });
+  };
+
+  const save = useMutation({
     mutationFn: async () => {
-      if (modal === 'org') {
-        return post('/api/v1/admin/orgs', { name: form.name, code: form.code, token_quota_daily: Number(form.token_quota_daily || 1000000) });
+      if (!editing) return;
+      const { kind, id } = editing;
+      if (kind === 'org') {
+        return patch(`/api/v1/admin/orgs/${id}`, {
+          name: form.name,
+          code: form.code,
+          status: form.status,
+          token_quota_daily: Number(form.token_quota_daily || 1000000),
+        });
       }
-      if (modal === 'user') {
-        return post('/api/v1/admin/users', { email: form.email, display_name: form.display_name, password: form.password, org_id: form.org_id, role_code: form.role_code || 'analyst' });
+      if (kind === 'user') {
+        const body: Record<string, string> = {
+          display_name: form.display_name,
+          email: form.email,
+          status: form.status,
+          org_id: form.org_id,
+          role_code: form.role_code,
+        };
+        if (form.password) body.password = form.password;
+        return patch(`/api/v1/admin/users/${id}`, body);
       }
-      if (modal === 'role') {
-        return post('/api/v1/admin/roles', { code: form.code, name: form.name, permissions: selectedPerms });
+      if (kind === 'role') {
+        return patch(`/api/v1/admin/roles/${id}`, { name: form.name, permissions: selectedPerms });
       }
-      return post('/api/v1/admin/grants', {
-        resource_type: form.resource_type || 'agent',
+      return patch(`/api/v1/admin/grants/${id}`, {
+        resource_type: form.resource_type,
         resource_id: form.resource_id,
-        principal_type: form.principal_type || 'user',
+        principal_type: form.principal_type,
         principal_id: form.principal_id,
-        level: form.level || 'use',
+        level: form.level,
       });
     },
     onSuccess: () => {
-      setModal(null);
+      setEditing(null);
       setForm({});
       setSelectedPerms([]);
-      qc.invalidateQueries({ queryKey: ['orgs'] });
-      qc.invalidateQueries({ queryKey: ['users'] });
-      qc.invalidateQueries({ queryKey: ['roles'] });
-      qc.invalidateQueries({ queryKey: ['grants'] });
-      toast('保存成功', 'success');
+      refresh();
+      toast('修改已保存', 'success');
     },
     onError: (e: Error) => toast(e.message, 'error'),
   });
 
-  function open(kind: typeof modal) {
-    setModal(kind);
-    setForm({});
+  const remove = useMutation({
+    mutationFn: ({ kind, id }: { kind: Kind; id: string }) => del(`/api/v1/admin/${kind}s/${id}`),
+    onSuccess: () => {
+      refresh();
+      toast('已删除', 'success');
+    },
+    onError: (e: Error) => toast(e.message, 'error'),
+  });
+
+  function openEdit(kind: Kind, item: Organization | UserItem | RoleItem | GrantItem) {
+    setEditing({ kind, id: item.id });
     setSelectedPerms([]);
+    if (kind === 'org') {
+      const o = item as Organization;
+      setForm({
+        name: o.name, code: o.code, status: o.status,
+        token_quota_daily: String(o.token_quota_daily),
+      });
+    } else if (kind === 'user') {
+      const u = item as UserItem;
+      setForm({
+        display_name: u.display_name, email: u.email, status: u.status,
+        org_id: u.org_id, role_code: u.role_code, password: '',
+      });
+    } else if (kind === 'role') {
+      const r = item as RoleItem;
+      setForm({ name: r.name, code: r.code });
+      setSelectedPerms(r.permissions || []);
+    } else {
+      const g = item as GrantItem;
+      setForm({
+        resource_type: g.resource_type, resource_id: g.resource_id,
+        principal_type: g.principal_type, principal_id: g.principal_id, level: g.level,
+      });
+    }
+  }
+
+  function confirmDelete(kind: Kind, id: string, label: string) {
+    if (!window.confirm(`确认删除「${label}」？此操作不可撤销。`)) return;
+    remove.mutate({ kind, id });
   }
 
   const orgName = (id: string) => (orgs.data || []).find((o) => o.id === id)?.name || id.slice(0, 8);
+  const defaultRoleCode = roles.data?.find((r) => r.code === 'analyst')?.code || roles.data?.[0]?.code || '';
+  const roleUsedIds = new Set(
+    (users.data || []).map((u) => u.role_code).filter(Boolean)
+  );
+
+  const editTitle = editing
+    ? { org: '编辑组织 / 部门', user: '编辑用户', role: '编辑角色权限', grant: '编辑资源授权' }[editing.kind]
+    : '';
 
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">用户、角色与组织授权</h1>
-          <p className="page-desc">统一管理组织、用户、角色权限点与资源级授权</p>
-        </div>
-        <div className="head-actions">
-          <button className="btn primary" onClick={() => open(tab === 'orgs' ? 'org' : tab === 'users' ? 'user' : tab === 'roles' ? 'role' : 'grant')}>
-            <Plus /> {tab === 'orgs' ? '新增组织' : tab === 'users' ? '新增用户' : tab === 'roles' ? '新增角色' : '新增授权'}
-          </button>
+          <p className="page-desc">统一管理组织、用户、角色权限点与资源级授权（支持编辑与删除）</p>
         </div>
       </div>
 
@@ -89,7 +154,7 @@ export function AdminPage() {
           <StateView loading={orgs.isLoading} error={orgs.error} empty={!orgs.data?.length}>
             <div className="table-wrap">
               <table>
-                <thead><tr><th>组织名称</th><th>编码</th><th>每日配额 (Token)</th><th>状态</th></tr></thead>
+                <thead><tr><th>组织名称</th><th>编码</th><th>每日配额 (Token)</th><th>状态</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
                 <tbody>
                   {(orgs.data || []).map((o) => (
                     <tr key={o.id}>
@@ -97,6 +162,14 @@ export function AdminPage() {
                       <td className="mono">{o.code}</td>
                       <td>{o.token_quota_daily.toLocaleString('zh-CN')}</td>
                       <td><Badge status={o.status} /></td>
+                      <td>
+                        <Actions>
+                          <button className="btn ghost sm" onClick={() => openEdit('org', o)} title="编辑"><Pencil size={14} />编辑</button>
+                          <button className="btn ghost sm" disabled={o.code === 'default' || remove.isPending}
+                            title={o.code === 'default' ? '默认企业组织不可删除' : '删除'}
+                            onClick={() => confirmDelete('org', o.id, o.name)}><Trash2 size={14} />删除</button>
+                        </Actions>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -107,11 +180,11 @@ export function AdminPage() {
       )}
 
       {tab === 'users' && (
-        <Card title="用户管理" sub="密码经 PBKDF2-HMAC-SHA256 加盐哈希存储">
+        <Card title="用户管理" sub="密码经 PBKDF2-HMAC-SHA256 加盐哈希存储，留空则不修改密码">
           <StateView loading={users.isLoading} error={users.error} empty={!users.data?.length}>
             <div className="table-wrap">
               <table>
-                <thead><tr><th>姓名</th><th>邮箱</th><th>组织</th><th>角色</th><th>状态</th></tr></thead>
+                <thead><tr><th>姓名</th><th>邮箱</th><th>组织</th><th>角色</th><th>状态</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
                 <tbody>
                   {(users.data || []).map((u) => (
                     <tr key={u.id}>
@@ -120,6 +193,14 @@ export function AdminPage() {
                       <td>{orgName(u.org_id)}</td>
                       <td><span className="badge brand">{u.role_code}</span></td>
                       <td><Badge status={u.status} /></td>
+                      <td>
+                        <Actions>
+                          <button className="btn ghost sm" onClick={() => openEdit('user', u)} title="编辑"><Pencil size={14} />编辑</button>
+                          <button className="btn ghost sm" disabled={me.data?.id === u.id || remove.isPending}
+                            title={me.data?.id === u.id ? '不能删除当前登录账号' : '删除'}
+                            onClick={() => confirmDelete('user', u.id, u.display_name)}><Trash2 size={14} />删除</button>
+                        </Actions>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -130,11 +211,11 @@ export function AdminPage() {
       )}
 
       {tab === 'roles' && (
-        <Card title="角色权限矩阵" sub="内置角色不可删除，支持自定义角色与权限点勾选">
+        <Card title="角色权限矩阵" sub="可编辑角色名称与权限点；超级管理员角色不可编辑或删除，已分配用户的角色需先调整用户角色">
           <StateView loading={roles.isLoading} error={roles.error} empty={!roles.data?.length}>
             <div className="table-wrap">
               <table>
-                <thead><tr><th>角色</th><th>编码</th><th>权限点</th><th>类型</th></tr></thead>
+                <thead><tr><th>角色</th><th>编码</th><th>权限点</th><th>类型</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
                 <tbody>
                   {(roles.data || []).map((r) => (
                     <tr key={r.id}>
@@ -146,6 +227,14 @@ export function AdminPage() {
                         </div>
                       </td>
                       <td>{r.builtin ? <Badge text="内置" /> : <Badge text="自定义" />}</td>
+                      <td>
+                        <Actions>
+                          <button className="btn ghost sm" disabled={r.code === 'super_admin'} title={r.code === 'super_admin' ? '超级管理员角色不可修改' : '编辑'} onClick={() => openEdit('role', r)}><Pencil size={14} />编辑</button>
+                          <button className="btn ghost sm" disabled={r.code === 'super_admin' || roleUsedIds.has(r.code) || remove.isPending}
+                            title={r.code === 'super_admin' ? '超级管理员角色不可删除' : roleUsedIds.has(r.code) ? '该角色已分配给用户，请先修改用户角色' : '删除'}
+                            onClick={() => confirmDelete('role', r.id, r.name)}><Trash2 size={14} />删除</button>
+                        </Actions>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -160,7 +249,7 @@ export function AdminPage() {
           <StateView loading={grants.isLoading} error={grants.error} empty={!grants.data?.length} emptyText="暂无资源级授权">
             <div className="table-wrap">
               <table>
-                <thead><tr><th>资源类型</th><th>资源 ID</th><th>授权主体</th><th>主体 ID</th><th>级别</th></tr></thead>
+                <thead><tr><th>资源类型</th><th>资源 ID</th><th>授权主体</th><th>主体 ID</th><th>级别</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
                 <tbody>
                   {(grants.data || []).map((g) => (
                     <tr key={g.id}>
@@ -169,6 +258,13 @@ export function AdminPage() {
                       <td>{g.principal_type}</td>
                       <td className="mono">{g.principal_id.slice(0, 12)}</td>
                       <td><span className="badge brand">{g.level}</span></td>
+                      <td>
+                        <Actions>
+                          <button className="btn ghost sm" onClick={() => openEdit('grant', g)} title="编辑"><Pencil size={14} />编辑</button>
+                          <button className="btn ghost sm" disabled={remove.isPending} title="删除"
+                            onClick={() => confirmDelete('grant', g.id, `${g.resource_type} / ${g.resource_id.slice(0, 8)}`)}><Trash2 size={14} />删除</button>
+                        </Actions>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -178,47 +274,53 @@ export function AdminPage() {
         </Card>
       )}
 
-      {modal && (
+      {editing && (
         <Modal
-          title={modal === 'org' ? '新增组织' : modal === 'user' ? '新增用户' : modal === 'role' ? '新增角色' : '新增资源授权'}
-          onClose={() => setModal(null)}
-          footer={<><button className="btn" onClick={() => setModal(null)}>取消</button><button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>保存</button></>}
+          title={editTitle}
+          onClose={() => setEditing(null)}
+          footer={<><button className="btn" onClick={() => setEditing(null)}>取消</button><button className="btn primary" disabled={save.isPending} onClick={() => save.mutate()}>保存修改</button></>}
         >
-          {modal === 'org' && (
+          {editing.kind === 'org' && (
             <>
               <div className="form-field"><label>组织名称</label><input className="input" value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="form-field"><label>组织编码</label><input className="input" value={form.code || ''} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="rd-center" /></div>
+              <div className="form-field"><label>组织编码</label><input className="input" value={form.code || ''} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
               <div className="form-field"><label>每日 Token 配额</label><input className="input" type="number" value={form.token_quota_daily || '1000000'} onChange={(e) => setForm({ ...form, token_quota_daily: e.target.value })} /></div>
+              <div className="form-field"><label>状态</label><select className="select" value={form.status || 'active'} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+                <option value="active">正常</option><option value="disabled">禁用</option>
+              </select></div>
             </>
           )}
-          {modal === 'user' && (
+          {editing.kind === 'user' && (
             <>
               <div className="form-field"><label>姓名</label><input className="input" value={form.display_name || ''} onChange={(e) => setForm({ ...form, display_name: e.target.value })} /></div>
-              <div className="form-field"><label>邮箱</label><input className="input" type="email" value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="user@company.com" /></div>
-              <div className="form-field"><label>初始密码（至少 8 位）</label><input className="input" type="password" value={form.password || ''} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
+              <div className="form-field"><label>邮箱</label><input className="input" type="email" value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
+              <div className="form-field"><label>重置密码（至少 8 位，留空不修改）</label><input className="input" type="password" value={form.password || ''} onChange={(e) => setForm({ ...form, password: e.target.value })} /></div>
               <div className="form-row">
                 <div className="form-field"><label>所属组织</label><select className="select" value={form.org_id || ''} onChange={(e) => setForm({ ...form, org_id: e.target.value })}>
                   <option value="">请选择</option>
                   {(orgs.data || []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
                 </select></div>
-                <div className="form-field"><label>角色</label><select className="select" value={form.role_code || 'analyst'} onChange={(e) => setForm({ ...form, role_code: e.target.value })}>
-                  {(roles.data?.length ? roles.data.map((r) => r.code) : ['analyst', 'developer', 'org_admin', 'viewer']).map((c) => <option key={c} value={c}>{c}</option>)}
+                <div className="form-field"><label>角色</label><select className="select" value={form.role_code || defaultRoleCode} onChange={(e) => setForm({ ...form, role_code: e.target.value })}>
+                  {(roles.data || []).map((r) => <option key={r.code} value={r.code}>{r.name} ({r.code})</option>)}
                 </select></div>
               </div>
+              <div className="form-field"><label>状态</label><select className="select" value={form.status || 'active'} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+                <option value="active">正常</option><option value="disabled">禁用</option>
+              </select></div>
             </>
           )}
-          {modal === 'role' && (
+          {editing.kind === 'role' && (
             <>
               <div className="form-row">
-                <div className="form-field"><label>角色编码</label><input className="input" value={form.code || ''} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
                 <div className="form-field"><label>角色名称</label><input className="input" value={form.name || ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+                <div className="form-field"><label>角色编码（不可修改）</label><input className="input" value={form.code || ''} disabled /></div>
               </div>
               <div className="form-field">
                 <label>权限点</label>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   {ALL_PERMISSIONS.map((p) => (
                     <label key={p} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, padding: '4px 8px', border: '1px solid var(--border)', borderRadius: 6 }}>
-                      <input type="checkbox" checked={selectedPerms.includes(p)} onChange={(e) => setSelectedPerms(e.target.checked ? [...selectedPerms, p] : selectedPerms.filter((x) => x !== p))} />
+                      <input type="checkbox" checked={selectedPerms.includes(p) || selectedPerms.includes('*')} onChange={(e) => setSelectedPerms(e.target.checked ? [...selectedPerms, p] : selectedPerms.filter((x) => x !== p))} />
                       {p}
                     </label>
                   ))}
@@ -226,7 +328,7 @@ export function AdminPage() {
               </div>
             </>
           )}
-          {modal === 'grant' && (
+          {editing.kind === 'grant' && (
             <>
               <div className="form-row">
                 <div className="form-field"><label>资源类型</label><select className="select" value={form.resource_type || 'agent'} onChange={(e) => setForm({ ...form, resource_type: e.target.value })}>

@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.repository import AdminRepository
 from app.admin.schemas import (
-    ApiKeyCreate, ApiKeyOut, GrantCreate, GrantOut, OrgCreate, OrgOut,
-    RoleCreate, RoleOut, UserCreate, UserOut,
+    ApiKeyCreate, ApiKeyOut, GrantCreate, GrantOut, GrantUpdate, OrgCreate, OrgOut,
+    OrgUpdate, RoleCreate, RoleOut, RoleUpdate, UserCreate, UserOut, UserUpdate,
 )
 from app.admin.service import AdminService
 from app.core.database import get_db
@@ -59,6 +59,50 @@ async def list_grants(p: Principal = Depends(require_permission("agent:read")), 
 @router.post("/grants", response_model=GrantOut, status_code=201)
 async def create_grant(body: GrantCreate, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
     return await _svc(db).create_grant(body, p)
+
+
+@router.patch("/orgs/{org_id}", response_model=OrgOut)
+async def update_org(org_id: str, body: OrgUpdate, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).update_org(org_id, body, p)
+
+
+@router.delete("/orgs/{org_id}")
+async def delete_org(org_id: str, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_org(org_id, p)
+    return {"message": "组织已删除"}
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+async def update_user(user_id: str, body: UserUpdate, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).update_user(user_id, body, p)
+
+
+@router.delete("/users/{user_id}")
+async def delete_user(user_id: str, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_user(user_id, p)
+    return {"message": "用户已删除"}
+
+
+@router.patch("/roles/{role_id}", response_model=RoleOut)
+async def update_role(role_id: str, body: RoleUpdate, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).update_role(role_id, body, p)
+
+
+@router.delete("/roles/{role_id}")
+async def delete_role(role_id: str, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_role(role_id, p)
+    return {"message": "角色已删除"}
+
+
+@router.patch("/grants/{grant_id}", response_model=GrantOut)
+async def update_grant(grant_id: str, body: GrantUpdate, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    return await _svc(db).update_grant(grant_id, body, p)
+
+
+@router.delete("/grants/{grant_id}")
+async def delete_grant(grant_id: str, p: Principal = Depends(require_permission("admin:manage")), db: AsyncSession = Depends(get_db)):
+    await _svc(db).delete_grant(grant_id, p)
+    return {"message": "资源授权已删除"}
 
 
 @router.get("/api-keys", response_model=list[ApiKeyOut])

@@ -1,7 +1,8 @@
 """AIPostway FastAPI 应用装配、健康检查与优雅停机。"""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+import asyncio
 from pathlib import Path
 
 from fastapi import FastAPI, Depends, HTTPException
@@ -64,8 +65,21 @@ async def lifespan(app: FastAPI):
         if s.env != "production":
             await _seed_sample_data()
     await cache.delete("aipostway:cache:model_catalog")
+    from app.agents.service import recover_stale_tasks
+
+    async def _orphan_sweeper() -> None:
+        """服务重启后兜底收束失联任务，避免数据库长期残留「执行中」。"""
+        while True:
+            await recover_stale_tasks()
+            await asyncio.sleep(15)
+
+    await recover_stale_tasks()
+    sweeper = asyncio.create_task(_orphan_sweeper())
     logger.info("api_started", extra={"event": "startup", "env": s.env, "db_dialect": s.db_dialect})
     yield
+    sweeper.cancel()
+    with suppress(asyncio.CancelledError):
+        await sweeper
     logger.info("api_shutting_down", extra={"event": "shutdown"})
     if hasattr(cache, "close"):
         await cache.close()

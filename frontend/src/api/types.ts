@@ -102,29 +102,177 @@ export interface Agent {
   status: string;
 }
 
+export interface TableFieldMeta {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  primary_key: boolean;
+  source_comment: string;
+  label_zh: string;
+  description: string;
+  status: 'source' | 'custom' | 'missing';
+}
+
 export interface AgentResource {
   id: string;
   agent_id?: string;
+  data_source_id?: string | null;
+  source_name?: string;
   resource_type: 'file' | 'db';
   name: string;
+  display_name?: string;
   uri: string;
-  rows?: number;
+  rows?: number | null;
   columns?: number;
   fields?: string[];
+  field_meta?: TableFieldMeta[];
   format?: string;
   sheet?: string;
+  schema_name?: string;
+  table_name?: string;
+  source_comment?: string;
+  description?: string;
   numeric_stats?: Record<string, Record<string, number>>;
   preview?: string;
+  sample?: string;
+  enabled?: boolean;
   size?: number;
   created_at?: string;
+  updated_at?: string;
+}
+
+export interface QueryCondition {
+  field: string;
+  op: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'like';
+  value: string;
+}
+
+export interface ResourcePreview {
+  columns: string[];
+  field_labels: Record<string, string>;
+  rows: Array<Record<string, unknown>>;
+  total: number;
+  raw_total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  max_rows: number;
+  truncated: boolean;
+}
+
+export type DbType = 'clickhouse' | 'postgresql' | 'mysql' | 'oracle' | 'hana' | 'hive' | 'sqlserver' | 'sqlite' | 'file';
+
+export interface AgentDataSource {
+  id: string;
+  agent_id: string;
+  name: string;
+  db_type: DbType;
+  kind?: 'file' | 'db';
+  host: string | null;
+  port: number | null;
+  database: string | null;
+  username: string | null;
+  masked_password: string;
+  file_path: string | null;
+  description?: string;
+  meta_json?: Record<string, unknown>;
+  status: string;
+  last_error: string | null;
+  last_checked_at: string | null;
+  table_count: number;
+  imported_table_count?: number | null;
+  access_mode?: 'direct' | 'import';
+  loaded_table_count?: number;
+  virtual?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SourceTable {
+  schema: string;
+  name: string;
+  full_name: string;
+  comment: string;
+  columns: number;
+  estimated_rows: number | null;
+  loaded?: boolean;
+  model_id?: string | null;
+  hive_table?: string;
+  imported?: boolean;
+  ch_table?: string | null;
+  imported_rows?: number;
+  imported_partitions?: number;
+  imported_at?: string | null;
+}
+
+export interface DataSourceForm {
+  name: string;
+  db_type: DbType;
+  host: string;
+  port: string;
+  database: string;
+  username: string;
+  password: string;
+  auth?: string;
+  file_path: string;
+  description?: string;
+}
+
+export interface HivePartitionInfo {
+  partition_columns: string[];
+  partitions: Array<{ spec: string; value: string; values: Record<string, string> }>;
+  total: number;
+}
+
+export interface HiveImportJobTable {
+  schema: string;
+  name: string;
+  partition_column: string;
+  partition_from: string;
+  partition_to: string;
+  partition_values: string[];
+}
+
+export interface HiveImportJob {
+  id: string;
+  agent_id: string;
+  source_id: string;
+  source_name: string;
+  job_type: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  progress: number;
+  total_rows: number;
+  imported_rows: number;
+  config: {
+    tables: HiveImportJobTable[];
+    retention_count: number;
+    retention_from: string;
+    retention_to: string;
+  };
+  summary: {
+    tables?: Array<{
+      schema: string; name: string; ch_database: string; ch_table: string;
+      rows: number; ch_rows: number; partitions: number; partition_column: string;
+      imported_partitions: string[] | null; dropped_partitions: string[];
+      full_refresh: boolean; duration_ms: number;
+    }>;
+    retention?: { count: number; from: string; to: string };
+    duration_ms?: number;
+  };
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface AgentKnowledge {
   id: string;
   agent_id: string;
   title: string;
-  source_type: 'pdf' | 'md' | 'manual';
+  source_type: 'pdf' | 'docx' | 'md' | 'manual';
+  knowledge_type: 'template' | 'business';
   source_file: string | null;
+  file_name?: string;
   content: string;
   chunk_count: number;
   chars: number;
@@ -210,9 +358,41 @@ export interface SessionTask {
   latency_ms: number;
   error_message: string | null;
   retry_of_task_id: string | null;
+  mcp_server_ids?: string[];
+  mcp_servers?: string[];
+  attachments?: ChatAttachment[];
+  skill_ids?: string[];
+  skills?: Array<{ id: string; name: string; version?: string }>;
   report_url?: string | null;
   created_at: string;
   steps: AgentStep[];
+}
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  size: number;
+  ext?: string;
+  kind: string;
+  summary: string;
+  rows?: number | null;
+  columns?: number | null;
+}
+
+export interface SkillOption {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+}
+
+export interface McpOption {
+  id: string;
+  name: string;
+  transport: string;
+  status: string;
+  tool_count: number;
+  tools: string[];
 }
 
 export interface McpServer {

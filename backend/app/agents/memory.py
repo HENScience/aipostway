@@ -150,10 +150,12 @@ async def build_context_messages(
     principal: Principal,
     model_name: str,
     system_prompt: str,
+    current_input: str | None = None,
 ) -> list[dict]:
     """构造模型输入：系统提示 + 长期摘要 + 短期历史问答 + 本次问题。
 
     历史工具结果一律不进入返回的消息列表；本次执行时由 graph.tool_node 追加真实工具消息。
+    current_input 允许在本次问题后附带输入框上传的附件资料，不写入会话历史。
     """
     stmt = select(AgentTask).where(
         AgentTask.session_id == session.id,
@@ -199,7 +201,10 @@ async def build_context_messages(
     system = system_prompt
     if session.summary:
         system += "\n\n## 历史会话摘要（长期记忆，仅含已确认的问答结论）\n" + session.summary
-    return [{"role": "system", "content": system}] + qa_messages + [{"role": "user", "content": task.input_text}]
+    return [{"role": "system", "content": system}] + qa_messages + [{
+        "role": "user",
+        "content": current_input if current_input is not None else task.input_text,
+    }]
 
 
 async def auto_title_session(

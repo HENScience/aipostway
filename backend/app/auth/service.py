@@ -19,6 +19,13 @@ from app.shared.deps import BUILTIN_PERMISSIONS, Principal
 
 logger = get_logger("aipostway.auth")
 REFRESH_COOKIE = "aipostway_refresh"
+BUILTIN_ROLE_NAMES = {
+    "super_admin": "超级管理员",
+    "org_admin": "组织管理员",
+    "developer": "开发者",
+    "analyst": "分析师",
+    "viewer": "只读访客",
+}
 
 
 class AuthService:
@@ -26,7 +33,34 @@ class AuthService:
         self.repo = repo
         self.settings = get_settings()
 
+    async def ensure_builtin_roles(self) -> None:
+        """幂等补齐内置角色，保证已有管理员的旧部署也具备完整角色列表。"""
+        from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
+
+        db = self.repo.db
+        existing = set((await db.execute(select(Role.code))).scalars().all())
+        missing = [code for code in BUILTIN_PERMISSIONS if code not in existing]
+        if not missing:
+            return
+        for code in missing:
+            db.add(
+                Role(
+                    code=code,
+                    name=BUILTIN_ROLE_NAMES.get(code, code),
+                    permissions=BUILTIN_PERMISSIONS[code],
+                    builtin=True,
+                )
+            )
+        try:
+            await db.commit()
+            logger.info("builtin_roles_ensured", extra={"event": "builtin_roles", "codes": missing})
+        except IntegrityError:
+            # 多实例并发启动时由另一方完成初始化
+            await db.rollback()
+
     async def bootstrap_admin(self) -> None:
+        await self.ensure_builtin_roles()
         email = self.settings.bootstrap_admin_email.lower()
         if await self.repo.get_user_by_email(email):
             return
