@@ -85,6 +85,7 @@ AIPostway/
 │   ├── nginx.conf
 │   └── Dockerfile
 ├── cli/aipostway.py         # 命令行工具
+├── web_site/                # 产品官网（Git 子模块 → 私有仓库 aipostway-website）
 ├── docs/
 │   ├── ARCHITECTURE.md      # 技术架构基线（防偏移约束）
 │   └── PRD.md               # 产品功能说明基线
@@ -98,6 +99,14 @@ AIPostway/
 ---
 
 ## 快速开始
+
+> 克隆仓库时请一并拉取子模块（`web_site` 产品官网为独立私有仓库 `aipostway-website`，需要对应仓库访问权限）：
+>
+> ```bash
+> git clone --recurse-submodules https://github.com/HENScience/aipostway.git
+> # 已克隆但未拉取子模块时：
+> git submodule update --init --recursive
+> ```
 
 默认管理员账号：`admin@aipostway.com` / `Admin@123456`（**首次公网部署后请立即修改**）。
 

@@ -1,7 +1,0 @@
-fastapi==0.115.12
-uvicorn[standard]==0.34.2
-SQLAlchemy==2.0.40
-aiomysql==0.2.0
-cryptography==44.0.2
-pydantic-settings==2.9.1
-email-validator==2.2.0

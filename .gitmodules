@@ -1,0 +1,4 @@
+[submodule "web_site"]
+	path = web_site
+	url = https://github.com/HENScience/aipostway-website.git
+	branch = main

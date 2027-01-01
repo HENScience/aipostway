@@ -1,2 +1,4 @@
 # Windows batch 脚本必须以 CRLF 存储，避免 cmd.exe 解析 goto/call 标签失败导致双击闪退
 *.bat -text
+# Shell 脚本固定 LF，避免在 Linux 服务器上因 \r 无法执行
+*.sh text eol=lf
